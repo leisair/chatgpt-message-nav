@@ -214,9 +214,9 @@
     }
 
     findConversationRoot(documentRoot) {
-      const first = this.getFirstMountedTurn(documentRoot);
-      if (!first) return null;
       const turns = this.getAllMountedTurns(documentRoot);
+      const first = turns[0] || (!documentRoot?.querySelectorAll ? this.getFirstMountedTurn(documentRoot) : null);
+      if (!first) return null;
       let stableCandidate = first;
       while (stableCandidate && stableCandidate !== documentRoot.body) {
         if (stableCandidate.matches?.(MODERN_CONVERSATION_ROOT_SELECTOR)

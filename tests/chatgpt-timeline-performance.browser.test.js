@@ -1,0 +1,163 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const http = require('node:http');
+const { chromium } = require('playwright');
+const { listenForBrowser } = require('./browser-server');
+const root = path.resolve(__dirname, '..');
+
+async function main() {
+  const server = await listenForBrowser(http.createServer((request, response) => {
+    response.writeHead(200, { 'content-type': 'text/html' });
+    response.end(fs.readFileSync(path.join(__dirname, 'fixtures/chatgpt-modern-list.html')));
+  }));
+  const browser = await chromium.launch({ headless: true,
+    ...(process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : {}) });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(`http://127.0.0.1:${server.address().port}/c/modern-fixture`);
+    await page.addStyleTag({ path: path.join(root, 'extension/styles-chatgpt.css') });
+    for (const script of ['chatgpt-conversation-utils.js', 'fiber-bridge-chatgpt.js',
+      'chatgpt-initial-jump-utils.js', 'chatgpt-navigation-controller.js',
+      'chatgpt-page-adapter.js', 'chatgpt-diagnostics.js', 'content-chatgpt.js']) {
+      await page.addScriptTag({ path: path.join(root, 'extension', script) });
+    }
+    await page.waitForFunction(() => globalThis.ChatGPTTimelineAPI?.getState().markerCount === 2);
+    await page.waitForTimeout(1000);
+
+    const frame = await page.evaluate(async () => {
+      const manager = timelineManagerInstance;
+      const reads = [];
+      const measure = manager.getElementScrollAnchorTop;
+      const refresh = manager.refreshMarkerScrollPositions;
+      let count = 0;
+      manager.getElementScrollAnchorTop = function (...args) { count++; return measure.apply(this, args); };
+      manager.refreshMarkerScrollPositions = function (...args) {
+        const before = count;
+        const result = refresh.apply(this, args);
+        reads.push(count - before);
+        return result;
+      };
+      manager.activeNavigationLock = null;
+      manager.suppressActiveUntil = 0;
+      if (manager.scrollRafId !== null) cancelAnimationFrame(manager.scrollRafId);
+      manager.scrollRafId = null;
+      manager.scheduleScrollSync();
+      await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      manager.getElementScrollAnchorTop = measure;
+      manager.refreshMarkerScrollPositions = refresh;
+      return { reads, count, mounted: manager.markers.filter(marker => marker.element?.isConnected).length };
+    });
+    assert.deepEqual(frame.reads, [frame.mounted], 'one frame shares one measurement with track and active state');
+    assert.equal(frame.count, 2, 'two mounted anchors are measured twice in total, instead of eight times');
+
+    await page.evaluate(() => {
+      const manager = timelineManagerInstance;
+      window.counts = { roots: 0, resets: 0, observes: 0, unobserves: 0, requests: [] };
+      const root = manager.pageAdapter.findConversationRoot.bind(manager.pageAdapter);
+      manager.pageAdapter.findConversationRoot = (...args) => { counts.roots++; return root(...args); };
+      for (const [method, field] of [['disconnect', 'resets'], ['observe', 'observes'], ['unobserve', 'unobserves']]) {
+        const original = manager.intersectionObserver[method].bind(manager.intersectionObserver);
+        manager.intersectionObserver[method] = (...args) => { counts[field]++; return original(...args); };
+      }
+      const request = manager.requestConversationIndex.bind(manager);
+      manager.requestConversationIndex = () => { counts.requests.push(performance.now()); return request(); };
+    });
+    const answer = await page.evaluate(async () => {
+      for (let index = 0; index < 30; index++) {
+        document.querySelector('[data-markdown-text-style]').append(document.createTextNode(' token'));
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      await new Promise(resolve => setTimeout(resolve, 450));
+      return counts;
+    });
+    assert.equal(answer.roots, 0, 'assistant tokens do not rediscover an unchanged conversation root');
+    assert.equal(answer.resets, 0, 'assistant tokens do not disconnect the intersection observer');
+    assert.equal(answer.observes, 0, 'unchanged user targets retain their observation');
+    assert.equal(answer.requests.length, 0, 'assistant tokens do not rebuild the user index');
+
+    const user = await page.evaluate(async () => {
+      for (let index = 0; index < 30; index++) {
+        document.querySelector('[data-user-message-bubble]').firstChild.nodeValue += ' changed';
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      await new Promise(resolve => setTimeout(resolve, 450));
+      return counts;
+    });
+    assert.ok(user.requests.length >= 2 && user.requests.length <= 4, 'user-text indexing is throttled with a trailing read');
+    for (let index = 1; index < user.requests.length; index++) {
+      assert.ok(user.requests[index] - user.requests[index - 1] >= 340, 'requests stay approximately 350ms apart');
+    }
+    assert.equal(user.resets, 0);
+    assert.equal(user.observes, 0);
+
+    await page.evaluate(() => {
+      fixture.entries.push({ turnKey: 'u2', turn: { items: [{ type: 'user-message', message: 'Question 2' }] } });
+      fixture.mount(['u2', 'u4', 'u5']);
+    });
+    await page.waitForFunction(() => ChatGPTTimelineAPI.getState().markerCount === 3);
+    await page.waitForTimeout(450);
+    const targets = await page.evaluate(() => ({ ...counts, observed: timelineManagerInstance.observedUserTurns.size }));
+    assert.equal(targets.resets, 0, 'replacing rows incrementally releases individual targets');
+    assert.equal(targets.unobserves, 2);
+    assert.equal(targets.observes, 3);
+    assert.equal(targets.observed, 3);
+
+    await page.evaluate(() => {
+      const old = document.querySelector('#conversation');
+      const replacement = old.cloneNode(true);
+      old.replaceWith(replacement);
+    });
+    await page.waitForFunction(() => timelineManagerInstance.conversationContainer === document.querySelector('#conversation'));
+    assert.equal(await page.evaluate(() => timelineManagerInstance.observedUserTurns.size), 3,
+      'an externally replaced root is rebound without waiting for a route change');
+
+    const stress = await page.evaluate(() => {
+      const manager = timelineManagerInstance;
+      const saved = manager.markers;
+      const measurement = manager.getElementScrollAnchorTop;
+      const results = [];
+      manager.getElementScrollAnchorTop = element => element.position;
+      for (const count of [100, 1000]) {
+        manager.markers = Array.from({ length: count }, (_, index) => ({
+          element: index % 2 ? { isConnected: true, position: index * 600 } : null
+        }));
+        const samples = [];
+        for (let index = 0; index < 30; index++) {
+          const start = performance.now();
+          const positions = manager.refreshMarkerScrollPositions();
+          if (positions.some((position, item) => position !== item * 600)) throw new Error('inferred geometry changed');
+          samples.push(performance.now() - start);
+        }
+        samples.sort((a, b) => a - b);
+        results.push({ count, medianMs: samples[15], p95Ms: samples[28] });
+      }
+      manager.markers = saved;
+      manager.getElementScrollAnchorTop = measurement;
+      manager.refreshMarkerScrollPositions();
+      return results;
+    });
+    const stopped = await page.evaluate(async () => {
+      const manager = timelineManagerInstance;
+      manager.scheduleConversationIndex();
+      manager.debouncedRecalculateAndRender();
+      manager.destroy();
+      const requests = counts.requests.length;
+      await new Promise(resolve => setTimeout(resolve, 400));
+      return { requestsBefore: requests, requestsAfter: counts.requests.length,
+        observed: manager.observedUserTurns.size, markers: manager.markerMap.size };
+    });
+    assert.equal(stopped.requestsBefore, stopped.requestsAfter, 'destroy cancels pending index reads');
+    assert.equal(stopped.observed, 0);
+    assert.equal(stopped.markers, 0);
+    assert.deepEqual(errors, []);
+    console.log('PERF chatgpt-timeline ' + JSON.stringify({ frame, answer, userRequests: user.requests.length, stress }));
+    console.log('ok - ChatGPT frame measurement, throttled indexing, incremental observers, replacement and cleanup');
+  } finally {
+    await browser.close();
+    await new Promise(resolve => server.close(resolve));
+  }
+}
+main().catch(error => { console.error(error); process.exitCode = 1; });

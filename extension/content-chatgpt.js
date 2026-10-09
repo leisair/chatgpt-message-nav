@@ -21,6 +21,9 @@ class TimelineManager {
         this.intersectionObserver = null;
         this.themeObserver = null; // observe theme class changes to refresh geometry
         this.visibleUserTurns = new Set();
+        this.observedUserTurns = new Set();
+        this.conversationIndexTimer = null;
+        this.lastConversationIndexRequestAt = 0;
         this.onTimelineBarClick = null;
         this.onScroll = null;
         this.onTimelineBarOver = null;
@@ -287,6 +290,19 @@ class TimelineManager {
         this.pageAdapter.requestConversationIndex();
     }
 
+    scheduleConversationIndex() {
+        if (this.destroyed || this.conversationIndexTimer !== null) return;
+        const remaining = 350 - (Date.now() - this.lastConversationIndexRequestAt);
+        const request = () => {
+            this.conversationIndexTimer = null;
+            if (this.destroyed) return;
+            this.lastConversationIndexRequestAt = Date.now();
+            this.requestConversationIndex();
+        };
+        if (remaining <= 0) request();
+        else this.conversationIndexTimer = setTimeout(request, remaining);
+    }
+
     applyConversationIndex(snapshot) {
         if (this.destroyed || this.conversationId !== this.extractConversationIdFromPath(location.pathname)) return;
         const conversationId = String(snapshot?.conversationId || '').trim();
@@ -355,7 +371,8 @@ class TimelineManager {
             })).filter(turn => turn.id);
         if (!turnSources.length) return;
 
-        const measuredPositions = turnSources.map(turn => turn.element ? this.getElementScrollAnchorTop(turn.element) : NaN);
+        const measurement = this.captureScrollMeasurement();
+        const measuredPositions = turnSources.map(turn => turn.element ? this.getElementScrollAnchorTop(turn.element, measurement) : NaN);
         const previousRatiosById = new Map(this.markers.map(marker => [marker.id, marker.baseN ?? marker.n ?? 0]));
         const previousRatios = turnSources.map(turn => previousRatiosById.get(turn.id));
         const markerRatios = hasCompleteConversationIndex
@@ -386,7 +403,8 @@ class TimelineManager {
             this.markerMap.set(m.id, m);
             return m;
         });
-        this.refreshMarkerScrollPositions();
+        this.refreshMarkerScrollPositions(measuredPositions);
+        this.updateIntersectionObserverTargets(userTurnElements);
         // Bump version after markers are rebuilt to invalidate concurrent passes
         this.markersVersion++;
 
@@ -409,17 +427,8 @@ class TimelineManager {
     }
     
     setupObservers() {
-        this.mutationObserver = new MutationObserver(() => {
-            this.requestConversationIndex();
-            try { this.ensureContainersUpToDate(); } catch {}
-            // A force-rendered ChatGPT turn may only exist briefly. Complete
-            // the precise jump in this mutation batch instead of waiting for
-            // the normal 350 ms marker rebuild debounce.
-            if (this.pendingVirtualJumpId) this.completePendingVirtualJump();
-            this.debouncedRecalculateAndRender();
-            this.updateIntersectionObserverTargets();
-        });
-        this.mutationObserver.observe(this.conversationContainer, { childList: true, subtree: true });
+        this.mutationObserver = new MutationObserver(records => this.handleConversationMutations(records));
+        this.mutationObserver.observe(this.conversationContainer, { childList: true, characterData: true, subtree: true });
         // Resize: update long-canvas geometry and virtualization
         this.resizeObserver = new ResizeObserver(() => {
             this.updateTimelineGeometry();
@@ -464,8 +473,35 @@ class TimelineManager {
         } catch {}
     }
 
+    handleConversationMutations(records) {
+        if (this.destroyed) return;
+        const userSelector = '[data-user-message-bubble], [data-chatgpt-search-unit-key$=":user"]';
+        const structureSelector = `[data-turn-key], ${userSelector}`;
+        let structureChanged = !this.conversationContainer?.isConnected;
+        let userTextChanged = false;
+        for (const record of records) {
+            const target = record.target?.nodeType === Node.ELEMENT_NODE ? record.target : record.target?.parentElement;
+            if (target?.closest?.(userSelector)) userTextChanged = true;
+            if (record.type !== 'childList') continue;
+            for (const node of [...record.addedNodes, ...record.removedNodes]) {
+                if (node.nodeType !== Node.ELEMENT_NODE) continue;
+                if (node.matches(structureSelector) || node.querySelector(structureSelector)) structureChanged = true;
+            }
+        }
+        if (structureChanged) {
+            try { this.ensureContainersUpToDate(); } catch {}
+            this.updateIntersectionObserverTargets();
+        }
+        // Native reveal targets can mount for only this mutation batch. Never
+        // put this hand-off behind ordinary indexing or marker debouncing.
+        if (this.pendingVirtualJumpId) this.completePendingVirtualJump();
+        if (structureChanged || userTextChanged) this.scheduleConversationIndex();
+        this.debouncedRecalculateAndRender();
+    }
+
     // Ensure our conversation/scroll containers are still current after DOM replacements
     ensureContainersUpToDate() {
+        if (this.destroyed) return;
         const newConv = this.pageAdapter.findConversationRoot(document);
         if (!newConv) return;
         if (newConv && newConv !== this.conversationContainer) {
@@ -481,7 +517,8 @@ class TimelineManager {
         }
         try { this.mutationObserver?.disconnect(); } catch {}
         try { this.intersectionObserver?.disconnect(); } catch {}
-        try { this.themeObserver?.disconnect(); } catch {}
+        this.observedUserTurns.clear();
+        this.visibleUserTurns.clear();
 
         this.conversationContainer = newConv;
 
@@ -504,18 +541,26 @@ class TimelineManager {
         this.updateIntersectionObserverTargets();
 
         // Re-observe mutations on the new conversation container
-        this.mutationObserver.observe(this.conversationContainer, { childList: true, subtree: true });
+        this.mutationObserver.observe(this.conversationContainer, { childList: true, characterData: true, subtree: true });
 
         // Force a recalc right away to rebuild markers
         this.recalculateAndRenderMarkers();
     }
 
-    updateIntersectionObserverTargets() {
+    updateIntersectionObserverTargets(userTurns = null) {
         if (!this.intersectionObserver || !this.conversationContainer) return;
-        this.intersectionObserver.disconnect();
-        this.visibleUserTurns.clear();
-        const userTurns = this.pageAdapter.getMountedUserTurns(this.conversationContainer);
-        userTurns.forEach(el => this.intersectionObserver.observe(el));
+        const next = new Set(userTurns || this.pageAdapter.getMountedUserTurns(this.conversationContainer));
+        for (const el of this.observedUserTurns) {
+            if (next.has(el)) continue;
+            this.intersectionObserver.unobserve(el);
+            this.observedUserTurns.delete(el);
+            this.visibleUserTurns.delete(el);
+        }
+        for (const el of next) {
+            if (this.observedUserTurns.has(el)) continue;
+            this.intersectionObserver.observe(el);
+            this.observedUserTurns.add(el);
+        }
     }
 
     setupEventListeners() {
@@ -935,14 +980,23 @@ class TimelineManager {
         return bubbleAnchor || textAnchor || turnElement;
     }
 
-    getTargetScrollTop(targetElement) {
+    captureScrollMeasurement() {
+        if (!this.scrollContainer) return null;
+        return {
+            containerTop: this.scrollContainer.getBoundingClientRect().top,
+            scrollTop: this.scrollContainer.scrollTop,
+            focusOffset: this.getScrollFocusOffset()
+        };
+    }
+
+    getTargetScrollTop(targetElement, measurement = null) {
         if (!this.scrollContainer || !targetElement) return NaN;
-        const containerRect = this.scrollContainer.getBoundingClientRect();
+        const metrics = measurement || this.captureScrollMeasurement();
         const targetRect = targetElement.getBoundingClientRect();
-        const rawTop = targetRect.top - containerRect.top + this.scrollContainer.scrollTop;
+        const rawTop = targetRect.top - metrics.containerTop + metrics.scrollTop;
         return InitialJumpUtils.resolveScrollTarget({
             rawTop,
-            focusOffset: this.getScrollFocusOffset()
+            focusOffset: metrics.focusOffset
         });
     }
 
@@ -982,22 +1036,25 @@ class TimelineManager {
         });
     }
 
-    getElementScrollAnchorTop(targetElement) {
+    getElementScrollAnchorTop(targetElement, measurement = null) {
         const anchorElement = this.resolveTurnScrollAnchor(targetElement);
-        const top = this.getTargetScrollTop(anchorElement);
+        const top = this.getTargetScrollTop(anchorElement, measurement);
         if (Number.isFinite(top)) return top;
         try { return Number(targetElement?.offsetTop) || 0; } catch { return 0; }
     }
 
-    refreshMarkerScrollPositions() {
+    refreshMarkerScrollPositions(measuredPositions = null) {
         if (!this.markers.length) {
             this.markerScrollPositions = [];
             return this.markerScrollPositions;
         }
-        const known = this.markers.map((marker, index) => ({
-            index,
-            position: marker.element?.isConnected ? this.getElementScrollAnchorTop(marker.element) : NaN
-        })).filter(entry => Number.isFinite(entry.position));
+        const measurement = measuredPositions ? null : this.captureScrollMeasurement();
+        const measured = measuredPositions || this.markers.map(marker =>
+            marker.element?.isConnected ? this.getElementScrollAnchorTop(marker.element, measurement) : NaN);
+        const known = [];
+        for (let index = 0; index < measured.length; index++) {
+            if (Number.isFinite(measured[index])) known.push({ index, position: measured[index] });
+        }
         const fallbackGap = Math.max(600, Number(this.scrollContainer?.clientHeight) || 0);
         const firstKnown = known[0];
         const lastKnown = known[known.length - 1];
@@ -1005,10 +1062,14 @@ class TimelineManager {
             ? (lastKnown.position - firstKnown.position) / (lastKnown.index - firstKnown.index)
             : fallbackGap;
         const gap = Number.isFinite(inferredGap) && inferredGap > 1 ? inferredGap : fallbackGap;
+        let previous = null;
+        let nextIndex = 0;
         const positions = this.markers.map((marker, index) => {
-            if (marker.element?.isConnected) return this.getElementScrollAnchorTop(marker.element);
-            const next = known.find(entry => entry.index > index);
-            const previous = known.slice().reverse().find(entry => entry.index < index);
+            if (Number.isFinite(measured[index])) {
+                previous = known[nextIndex++];
+                return measured[index];
+            }
+            const next = known[nextIndex];
             if (previous) return previous.position + gap * (index - previous.index);
             if (next) return next.position - gap * (next.index - index);
             return index * gap;
@@ -1712,10 +1773,12 @@ class TimelineManager {
 
     debounce(func, delay) {
         let timeout;
-        return (...args) => {
+        const debounced = (...args) => {
             clearTimeout(timeout);
             timeout = setTimeout(() => { if (!this.destroyed) func.apply(this, args); }, delay);
         };
+        debounced.cancel = () => clearTimeout(timeout);
+        return debounced;
     }
 
     // Read numeric CSS var from the timeline bar element
@@ -1988,13 +2051,13 @@ class TimelineManager {
         }
     }
 
-    syncTimelineTrackToMain() {
+    syncTimelineTrackToMain(snapshot = null) {
         if (this.isTimelineUiFrozen()) return;
         if (this.sliderDragging) return; // do not override when user drags slider
         if (!this.ui.track || !this.scrollContainer || !this.contentHeight) return;
-        const scrollTop = this.scrollContainer.scrollTop;
-        const ref = this.getActiveReferenceY(scrollTop);
-        const livePositions = this.refreshMarkerScrollPositions();
+        const scrollTop = snapshot?.scrollTop ?? this.scrollContainer.scrollTop;
+        const ref = snapshot?.referenceY ?? this.getActiveReferenceY(scrollTop);
+        const livePositions = snapshot?.positions || this.refreshMarkerScrollPositions();
         const visualRatios = this.markers.map(marker => marker.baseN ?? marker.n ?? 0);
         const r = InitialJumpUtils.mapLiveReferenceToVisualRatio({
             livePositions,
@@ -2258,26 +2321,32 @@ class TimelineManager {
     }
 
     scheduleScrollSync() {
-        if (this.scrollRafId !== null) return;
+        if (this.destroyed || this.scrollRafId !== null) return;
         this.scrollRafId = requestAnimationFrame(() => {
             this.scrollRafId = null;
-            if (this.isTimelineUiFrozen()) return;
+            if (this.destroyed || !this.scrollContainer || this.isTimelineUiFrozen()) return;
+            const scrollTop = this.scrollContainer.scrollTop;
+            const snapshot = {
+                scrollTop,
+                referenceY: this.getActiveReferenceY(scrollTop),
+                positions: this.refreshMarkerScrollPositions()
+            };
             // Sync long-canvas scroll and virtualized dots before computing active
-            this.syncTimelineTrackToMain();
+            this.syncTimelineTrackToMain(snapshot);
             this.updateVirtualRangeAndRender();
-            this.computeActiveByScroll();
+            this.computeActiveByScroll(snapshot);
             this.updateSlider();
         });
     }
 
-    computeActiveByScroll() {
+    computeActiveByScroll(snapshot = null) {
         if (!this.scrollContainer || this.markers.length === 0) return;
         if (this.activeNavigationLock) return;
         const nowCheck = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
         if (nowCheck < (this.suppressActiveUntil || 0)) return;
-        const scrollTop = this.scrollContainer.scrollTop;
-        const ref = this.getActiveReferenceY(scrollTop);
-        const positions = this.refreshMarkerScrollPositions();
+        const scrollTop = snapshot?.scrollTop ?? this.scrollContainer.scrollTop;
+        const ref = snapshot?.referenceY ?? this.getActiveReferenceY(scrollTop);
+        const positions = snapshot?.positions || this.refreshMarkerScrollPositions();
         const activeIndex = InitialJumpUtils.selectActiveIndex({
             positions,
             referenceY: ref
@@ -2340,6 +2409,12 @@ class TimelineManager {
 
     destroy() {
         this.destroyed = true;
+        this.debouncedRecalculateAndRender.cancel();
+        if (this.conversationIndexTimer !== null) clearTimeout(this.conversationIndexTimer);
+        this.conversationIndexTimer = null;
+        this.cancelLongPress();
+        if (this.showRafId !== null) cancelAnimationFrame(this.showRafId);
+        this.showRafId = null;
         this.cancelMountedTurnWait?.();
         if (this.zeroTurnsTimer) clearTimeout(this.zeroTurnsTimer);
         try { this.themeObserver?.disconnect(); } catch {}
@@ -2355,6 +2430,7 @@ class TimelineManager {
         }
         this.cancelVirtualJump();
         this.visibleUserTurns.clear();
+        this.observedUserTurns.clear();
         if (this.ui.timelineBar && this.onTimelineBarClick) {
             try { this.ui.timelineBar.removeEventListener('click', this.onTimelineBarClick); } catch {}
         }
@@ -2418,6 +2494,8 @@ class TimelineManager {
         this.completeConversationTurns = [];
         this.pendingVirtualJumpId = null;
         this.summaryCache.clear();
+        this.markerMap.clear();
+        this.truncateCache.clear();
         this.activeTurnId = null;
         this.scrollContainer = null;
         this.conversationContainer = null;
@@ -2640,7 +2718,12 @@ const initialObserver = new MutationObserver(() => {
         if (!timelineManagerInstance && isConversationRoute() && (timelineActive && providerEnabled)) { initializeTimeline(); }
         try { initialObserver.disconnect(); } catch {}
         // Create a single managed pageObserver
-        pageObserver = new MutationObserver(handleUrlChange);
+        pageObserver = new MutationObserver(() => {
+            handleUrlChange();
+            if (timelineManagerInstance?.conversationContainer && !timelineManagerInstance.conversationContainer.isConnected) {
+                timelineManagerInstance.ensureContainersUpToDate();
+            }
+        });
         try { pageObserver.observe(document.body, { childList: true, subtree: true }); } catch {}
         attachRouteListenersOnce();
     }
