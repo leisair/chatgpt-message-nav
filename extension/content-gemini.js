@@ -614,7 +614,7 @@
       let previous = -Infinity;
       if (valid) {
         for (const position of positions) {
-          if (!Number.isFinite(position) || position + 1 < previous ||
+          if (!Number.isFinite(position) || position < previous ||
               (metrics && (position < -rangePad || position > metrics.scrollHeight + rangePad))) {
             valid = false;
             break;
@@ -1220,8 +1220,8 @@
       this.jumpTarget = targetEl;
       const ease = (t, b, c, d) => { t /= d/2; if (t < 1) return c/2*t*t + b; t--; return -c/2*(t*(t-2)-1)+b; };
       const step = (ts) => {
-        this.jumpRafId = null;
         if (this.destroyed || generation !== this.jumpGeneration || this.jumpTarget !== targetEl) return;
+        this.jumpRafId = null;
         if (!targetEl.isConnected || !this.scrollContainer?.isConnected) { this.cancelJump(); return; }
         if (t0 === null) t0 = ts;
         const dt = ts - t0;

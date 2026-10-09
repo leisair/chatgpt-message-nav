@@ -17,17 +17,17 @@ function instrumentProviderSource(source, className) {
   source = source.replace(/\r\n/g, '\n');
   const declaration = '  let manager = null;';
   assert.ok(source.includes(declaration), 'provider manager declaration is instrumentable');
-  const stepStart = '        this.jumpRafId = null;\n        if (this.destroyed || generation';
+  const stepStart = '        if (this.destroyed || generation !== this.jumpGeneration || this.jumpTarget !== targetEl) return;\n        this.jumpRafId = null;';
   const nextFrame = '        if (dt < dur) this.jumpRafId = requestAnimationFrame(step);';
   const firstFrame = '\n      this.jumpRafId = requestAnimationFrame(step);\n    }';
   const cancelStart = '      if (this.jumpRafId !== null) {\n        try { cancelAnimationFrame(this.jumpRafId); } catch {}';
-  assert.ok(source.includes(stepStart), 'jump-frame callback is instrumentable');
+  assert.ok(source.includes(stepStart), 'jump-frame callback owner guard is instrumentable');
   assert.ok(source.includes(nextFrame), 'jump-frame rescheduling is instrumentable');
   assert.ok(source.includes(firstFrame), 'initial jump frame is instrumentable');
   assert.ok(source.includes(cancelStart), 'jump-frame cancellation is instrumentable');
   return source.replace(declaration, `${declaration}\n  window.__providerManagerForTest = () => manager;`)
     .replace('    manager = new ' + className + '();', `    manager = new ${className}();\n    window.__providerManagersForTest?.push(manager);`)
-    .replace(stepStart, `        if (window.__providerTestStats) window.__providerTestStats.jumpFrames.delete(this.jumpRafId);\n${stepStart}`)
+    .replace(stepStart, `        if (this.destroyed || generation !== this.jumpGeneration || this.jumpTarget !== targetEl) return;\n        if (window.__providerTestStats) window.__providerTestStats.jumpFrames.delete(this.jumpRafId);\n        this.jumpRafId = null;`)
     .replace(nextFrame, `        if (dt < dur) {\n          this.jumpRafId = requestAnimationFrame(step);\n          if (window.__providerTestStats) { window.__providerTestStats.jumpFrames.add(this.jumpRafId); window.__providerTestStats.maxJumpFrames = Math.max(window.__providerTestStats.maxJumpFrames, window.__providerTestStats.jumpFrames.size); }\n        }`)
     .replace(firstFrame, `\n      this.jumpRafId = requestAnimationFrame(step);\n      if (window.__providerTestStats) { window.__providerTestStats.jumpFrames.add(this.jumpRafId); window.__providerTestStats.maxJumpFrames = Math.max(window.__providerTestStats.maxJumpFrames, window.__providerTestStats.jumpFrames.size); }\n    }`)
     .replace(cancelStart, `      if (this.jumpRafId !== null) {\n        if (window.__providerTestStats) window.__providerTestStats.jumpFrames.delete(this.jumpRafId);\n        try { cancelAnimationFrame(this.jumpRafId); } catch {}`);
@@ -169,7 +169,7 @@ async function runProvider(provider) {
           callback(timestamp);
         });
         const stats = window.__providerTestStats.raf;
-        stats.pending.set(id, true);
+        stats.pending.set(id, callback);
         stats.scheduled++;
         stats.maxPending = Math.max(stats.maxPending, stats.pending.size);
         return id;
@@ -282,6 +282,35 @@ async function runProvider(provider) {
     assert.equal(rapidClickState.jumpFramePending, true, `${provider} owned jump frame is pending in the browser`);
     assert.equal(rapidClickState.activeJumpFrames, 1, `${provider} owns exactly one jump frame after rapid clicks`);
     await page.waitForFunction(() => window.__providerManagerForTest().jumpRafId === null, null, { timeout: 1000 });
+
+    const staleJumpCallbackState = await page.evaluate(() => {
+      const manager = window.__providerManagerForTest();
+      const dots = manager.timelineBar.querySelectorAll('.timeline-dot');
+      dots[0].click();
+      const staleId = manager.jumpRafId;
+      const staleStep = window.__providerTestStats.raf.pending.get(staleId);
+      if (typeof staleStep !== 'function') throw new Error('old jump step callback was not retained by test instrumentation');
+      dots[1].click();
+      const currentId = manager.jumpRafId;
+      const currentTarget = manager.jumpTarget;
+      const scrollTopBeforeStaleCallback = manager.scrollContainer.scrollTop;
+      staleStep(performance.now());
+      const state = {
+        currentId,
+        jumpRafId: manager.jumpRafId,
+        currentTargetPreserved: manager.jumpTarget === currentTarget && currentTarget === manager.markers[1].el,
+        staleCallbackDidNotWriteScroll: manager.scrollContainer.scrollTop === scrollTopBeforeStaleCallback,
+        activeFrames: window.__providerTestStats.jumpFrames.size
+      };
+      manager.cancelJump();
+      return state;
+    });
+    assert.notEqual(staleJumpCallbackState.currentId, null, `${provider} replacement jump owns a RAF before the stale callback is forced`);
+    assert.equal(staleJumpCallbackState.jumpRafId, staleJumpCallbackState.currentId, `${provider} a late old callback preserves the current jump RAF owner`);
+    assert.equal(staleJumpCallbackState.currentTargetPreserved, true, `${provider} a late old callback preserves the newer target`);
+    assert.equal(staleJumpCallbackState.staleCallbackDidNotWriteScroll, true, `${provider} a late old callback cannot write the scroll position`);
+    assert.equal(staleJumpCallbackState.activeFrames, 1, `${provider} stale callback leaves only the current jump frame tracked`);
+    assert.equal(await page.evaluate(() => window.__providerTestStats.jumpFrames.size), 0, `${provider} replacement jump cancellation releases its owned RAF`);
 
     // Assert each supported manual input against a live click handler.
     for (const [index, type] of [[0, 'wheel'], [1, 'touchstart'], [2, 'keydown']]) {
@@ -544,11 +573,19 @@ async function runProvider(provider) {
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
       };
 
-      // Deliberately corrupt the ordered cache. Cache validation must reject it and
-      // active selection must fall back to the original live-layout scan.
+      // Even a fractional descending coordinate breaks upperBound's ordering
+      // precondition. It must be rejected and use the original live-layout scan.
       const badPositions = manager.messageScrollYPositions.slice();
-      badPositions[1] = badPositions[0] - 50;
-      const abnormalCacheAccepted = manager.cacheRawMessageScrollPositions(manager.markers.map(marker => marker.el), badPositions);
+      badPositions[1] = badPositions[0] - 0.5;
+      const fractionalCacheAccepted = manager.cacheRawMessageScrollPositions(manager.markers.map(marker => marker.el), badPositions);
+      const fractionalReferencePositions = [100, 99.5];
+      const fractionalReference = 99.7;
+      let fractionalLinearIndex = 0;
+      for (let index = 0; index < fractionalReferencePositions.length; index++) {
+        if (fractionalReferencePositions[index] <= fractionalReference) fractionalLinearIndex = index;
+        else break;
+      }
+      const fractionalBinaryIndex = Math.max(0, manager.upperBound(fractionalReferencePositions, fractionalReference));
       manager.visibleUserTurns.clear();
       manager.scrollContainer.scrollTop = Math.min(6000, manager.scrollContainer.scrollHeight / 2);
       const fallbackExpected = (() => {
@@ -566,7 +603,9 @@ async function runProvider(provider) {
       manager.lastActiveChangeTime = -Infinity;
       manager.computeActiveByScroll();
       const abnormalFallback = {
-        cacheAccepted: abnormalCacheAccepted,
+        cacheAccepted: fractionalCacheAccepted,
+        fractionalLinearIndex,
+        fractionalBinaryIndex,
         cacheValid: manager.messagePositionCacheValid,
         expected: fallbackExpected,
         actual: manager.activeIdx,
@@ -682,6 +721,8 @@ async function runProvider(provider) {
       };
     });
     assert.equal(invalidationResults.abnormalFallback.cacheAccepted, false, `${provider} abnormal cache positions are rejected`);
+    assert.equal(invalidationResults.abnormalFallback.fractionalLinearIndex, 0, `${provider} original scan stops before a descending 99.5px coordinate at reference 99.7px`);
+    assert.equal(invalidationResults.abnormalFallback.fractionalBinaryIndex, 1, `${provider} binary search demonstrates why any descending cache coordinate must be rejected`);
     assert.equal(invalidationResults.abnormalFallback.cacheValid, false, `${provider} abnormal position cache stays invalid`);
     assert.equal(invalidationResults.abnormalFallback.actual, invalidationResults.abnormalFallback.expected, `${provider} abnormal cache uses the original safe active target selection`);
     assert.ok(invalidationResults.abnormalFallback.messageReads > 0, `${provider} abnormal cache falls back to live message geometry`);
