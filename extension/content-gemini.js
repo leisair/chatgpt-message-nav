@@ -68,19 +68,33 @@
     } catch { return null; }
   }
 
-  function waitForElement(selector, timeoutMs = 5000) {
+  function waitForElement(selector, timeoutMs = 5000, signal = null) {
     return new Promise((resolve) => {
+      let settled = false;
+      let obs = null;
+      let timer = null;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        try { obs?.disconnect(); } catch {}
+        if (timer !== null) { try { clearTimeout(timer); } catch {} timer = null; }
+        try { signal?.removeEventListener('abort', onAbort); } catch {}
+        resolve(value);
+      };
+      const onAbort = () => finish(null);
+      if (signal?.aborted) return finish(null);
       const el = document.querySelector(selector);
-      if (el) return resolve(el);
-      const obs = new MutationObserver(() => {
-        const n = document.querySelector(selector);
-        if (n) {
-          try { obs.disconnect(); } catch {}
-          resolve(n);
-        }
-      });
-      try { obs.observe(document.body, { childList: true, subtree: true }); } catch {}
-      setTimeout(() => { try { obs.disconnect(); } catch {} resolve(null); }, timeoutMs);
+      if (el) return finish(el);
+      try { signal?.addEventListener('abort', onAbort, { once: true }); } catch {}
+      try {
+        obs = new MutationObserver(() => {
+          if (signal?.aborted) return finish(null);
+          const n = document.querySelector(selector);
+          if (n) finish(n);
+        });
+        obs.observe(document.body, { childList: true, subtree: true });
+      } catch {}
+      timer = setTimeout(() => finish(null), timeoutMs);
     });
   }
 
@@ -185,6 +199,11 @@
       this.onSliderMove = null;
       this.onSliderUp = null;
       this.onWindowResize = null;
+      this.onTrackScroll = null;
+      this.onManualJumpCancel = null;
+      this.jumpRafId = null;
+      this.jumpGeneration = 0;
+      this.jumpTarget = null;
       // Phase 7: tooltip + truncation
       this.measureEl = null;
       this.tooltipHideDelay = 100;
@@ -205,6 +224,7 @@
       this.themeObserver = null;
       this.resizeObserver = null;
       this.onVisualViewportResize = null;
+      this.visualViewport = null;
       // Visibility optimization
       this.intersectionObserver = null;
       this.visibleUserTurns = new Set();
@@ -212,12 +232,16 @@
       // Phase 9+: content mutation + debounced rebuild
       this.mutationObserver = null;
       this.rebuildTimer = null;
+      this.destroyed = false;
+      this.initAbortController = null;
     }
 
     async init() {
+      if (this.destroyed) return;
+      try { this.initAbortController = new AbortController(); } catch { this.initAbortController = null; }
       // Wait until we see at least one user bubble before wiring
-      const first = await waitForElement(SEL_USER_BUBBLE, 5000);
-      if (!first) return;
+      const first = await waitForElement(SEL_USER_BUBBLE, 5000, this.initAbortController?.signal);
+      if (this.destroyed || !first) return;
       // Bind conversation root & scroll container
       const root = findConversationRootFromFirst(first);
       this.conversationContainer = root || first.parentElement || document.body;
@@ -232,13 +256,16 @@
       try { this.updateTimelineGeometry(); } catch {}
       try { this.updateVirtualRangeAndRender(); } catch {}
       // Keep virtual window updated when timeline track scrolls
-      try { this.track.addEventListener('scroll', () => this.updateVirtualRangeAndRender(), { passive: true }); } catch {}
+      try { this.track.addEventListener('scroll', this.onTrackScroll = () => {
+        if (!this.destroyed) this.updateVirtualRangeAndRender();
+      }, { passive: true }); } catch {}
       // Phase 6: wire linking + interactions
       try { this.attachScrollSync(); } catch {}
       try { this.attachInteractions(); } catch {}
       // Visibility observer (IntersectionObserver)
       try { this.attachIntersectionObserver(); } catch {}
       try { window.addEventListener('resize', this.onWindowResize = () => {
+        if (this.destroyed) return;
         // Reposition tooltip if visible
         try {
           if (this.ui?.tooltip?.classList.contains('visible')) {
@@ -252,7 +279,7 @@
               tip.textContent = layout.text;
               this.placeTooltipAt(activeDot, p.placement, p.width, layout.height);
               if (this.showRafId !== null) { try { cancelAnimationFrame(this.showRafId); } catch {} this.showRafId = null; }
-              this.showRafId = requestAnimationFrame(() => { this.showRafId = null; tip.classList.add('visible'); });
+              this.scheduleTooltipReveal(tip);
             }
           }
         } catch {}
@@ -266,6 +293,7 @@
       try {
         if (!this.themeObserver) {
           this.themeObserver = new MutationObserver(() => {
+            if (this.destroyed) return;
             try {
               // Reposition tooltip if visible
               if (this.ui?.tooltip?.classList.contains('visible')) {
@@ -278,7 +306,7 @@
                   tip.textContent = layout.text;
                   this.placeTooltipAt(activeDot, p.placement, p.width, layout.height);
                   if (this.showRafId !== null) { try { cancelAnimationFrame(this.showRafId); } catch {} this.showRafId = null; }
-                  this.showRafId = requestAnimationFrame(() => { this.showRafId = null; tip.classList.add('visible'); });
+                  this.scheduleTooltipReveal(tip);
                 }
               }
             } catch {}
@@ -297,6 +325,7 @@
       try {
         if (!this.resizeObserver && this.timelineBar) {
           this.resizeObserver = new ResizeObserver(() => {
+            if (this.destroyed) return;
             this.updateTimelineGeometry();
             this.updateVirtualRangeAndRender();
             this.syncTimelineTrackToMain();
@@ -308,7 +337,9 @@
       // Phase 9: visual viewport resize
       try {
         if (window.visualViewport && !this.onVisualViewportResize) {
+          this.visualViewport = window.visualViewport;
           this.onVisualViewportResize = () => {
+            if (this.destroyed) return;
             this.updateTimelineGeometry();
             this.updateVirtualRangeAndRender();
             this.syncTimelineTrackToMain();
@@ -326,17 +357,18 @@
                   tip.textContent = layout.text;
                   this.placeTooltipAt(activeDot, p.placement, p.width, layout.height);
                   if (this.showRafId !== null) { try { cancelAnimationFrame(this.showRafId); } catch {} this.showRafId = null; }
-                  this.showRafId = requestAnimationFrame(() => { this.showRafId = null; tip.classList.add('visible'); });
+                  this.scheduleTooltipReveal(tip);
                 }
               }
             } catch {}
           };
-          try { window.visualViewport.addEventListener('resize', this.onVisualViewportResize); } catch {}
+          try { this.visualViewport.addEventListener('resize', this.onVisualViewportResize); } catch {}
         }
       } catch {}
       try { console.debug('[GeminiTimeline] Phase 3 injected UI scaffold'); } catch {}
       // Phase 8: cross-tab star sync
       this.onStorage = (e) => {
+        if (this.destroyed) return;
         try {
           if (!e || e.storageArea !== localStorage) return;
           const cid = this.conversationId;
@@ -456,9 +488,18 @@
     }
 
     destroy() {
+      if (this.destroyed) return;
+      this.destroyed = true;
+      try { this.initAbortController?.abort(); } catch {}
+      this.initAbortController = null;
+      this.cancelJump();
       // Remove listeners
       try { this.timelineBar?.removeEventListener('click', this.onTimelineBarClick); } catch {}
       try { this.timelineBar?.removeEventListener('wheel', this.onTimelineWheel); } catch {}
+      try { this.timelineBar?.removeEventListener('mouseover', this.onTimelineBarOver); } catch {}
+      try { this.timelineBar?.removeEventListener('mouseout', this.onTimelineBarOut); } catch {}
+      try { this.timelineBar?.removeEventListener('focusin', this.onTimelineBarFocusIn); } catch {}
+      try { this.timelineBar?.removeEventListener('focusout', this.onTimelineBarFocusOut); } catch {}
       try { this.timelineBar?.removeEventListener('pointerenter', this.onBarEnter); } catch {}
       try { this.timelineBar?.removeEventListener('pointerleave', this.onBarLeave); } catch {}
       try { this.ui.slider?.removeEventListener('pointerenter', this.onSliderEnter); } catch {}
@@ -470,45 +511,77 @@
       try { window.removeEventListener('pointerup', this.onPointerUp); } catch {}
       try { window.removeEventListener('pointercancel', this.onPointerCancel); } catch {}
       try { window.removeEventListener('resize', this.onWindowResize); } catch {}
+      try { window.removeEventListener('wheel', this.onManualJumpCancel, true); } catch {}
+      try { window.removeEventListener('touchstart', this.onManualJumpCancel, true); } catch {}
+      try { window.removeEventListener('touchmove', this.onManualJumpCancel, true); } catch {}
+      try { window.removeEventListener('keydown', this.onManualJumpCancel, true); } catch {}
       try { this.scrollContainer?.removeEventListener('scroll', this.onScroll); } catch {}
+      try { this.track?.removeEventListener('scroll', this.onTrackScroll); } catch {}
       try { window.removeEventListener('scroll', this.onScroll); } catch {}
       try { window.removeEventListener('storage', this.onStorage); } catch {}
+      try { this.visualViewport?.removeEventListener('resize', this.onVisualViewportResize); } catch {}
+      try { this.themeObserver?.disconnect(); } catch {}
+      try { this.resizeObserver?.disconnect(); } catch {}
+      try { this.intersectionObserver?.disconnect(); } catch {}
       try { this.mutationObserver?.disconnect(); } catch {}
+      this.themeObserver = null;
+      this.resizeObserver = null;
+      this.intersectionObserver = null;
       this.mutationObserver = null;
-      if (this.rebuildTimer) { try { clearTimeout(this.rebuildTimer); } catch {} this.rebuildTimer = null; }
+      if (this.rebuildTimer !== null) { try { clearTimeout(this.rebuildTimer); } catch {} this.rebuildTimer = null; }
+      if (this.tooltipHideTimer !== null) { try { clearTimeout(this.tooltipHideTimer); } catch {} this.tooltipHideTimer = null; }
+      if (this.sliderFadeTimer !== null) { try { clearTimeout(this.sliderFadeTimer); } catch {} this.sliderFadeTimer = null; }
+      if (this.longPressTimer !== null) { try { clearTimeout(this.longPressTimer); } catch {} this.longPressTimer = null; }
+      if (this.activeChangeTimer !== null) { try { clearTimeout(this.activeChangeTimer); } catch {} this.activeChangeTimer = null; }
+      if (this.scrollRafId !== null) { try { cancelAnimationFrame(this.scrollRafId); } catch {} this.scrollRafId = null; }
+      if (this.showRafId !== null) { try { cancelAnimationFrame(this.showRafId); } catch {} this.showRafId = null; }
       try { this.timelineBar?.remove(); } catch {}
       try { this.ui.slider?.remove(); } catch {}
       try { this.ui.tooltip?.remove(); } catch {}
+      try { this.measureEl?.remove(); } catch {}
       this.timelineBar = null;
       this.track = null;
       this.trackContent = null;
-      this.ui.slider = null;
-      this.ui.sliderHandle = null;
-      this.ui.tooltip = null;
+      this.ui = { slider: null, sliderHandle: null, tooltip: null };
       this.conversationContainer = null;
       this.scrollContainer = null;
-      if (this.tooltipHideTimer) { try { clearTimeout(this.tooltipHideTimer); } catch {} this.tooltipHideTimer = null; }
-      if (this.sliderFadeTimer) { try { clearTimeout(this.sliderFadeTimer); } catch {} this.sliderFadeTimer = null; }
-      if (this.longPressTimer) { try { clearTimeout(this.longPressTimer); } catch {} this.longPressTimer = null; }
-      if (this.activeChangeTimer) { try { clearTimeout(this.activeChangeTimer); } catch {} this.activeChangeTimer = null; }
-      if (this.scrollRafId !== null) { try { cancelAnimationFrame(this.scrollRafId); } catch {} this.scrollRafId = null; }
-      if (this.showRafId !== null) { try { cancelAnimationFrame(this.showRafId); } catch {} this.showRafId = null; }
-      try { this.measureEl?.remove(); } catch {}
+      this.measureEl = null;
+      this.visualViewport = null;
+      this.onVisualViewportResize = null;
+      this.onWindowResize = null;
+      this.onTrackScroll = null;
+      this.onStorage = null;
+      this.onManualJumpCancel = null;
+      this.currentTooltipDot = null;
+      this.pressTargetDot = null;
+      this.pressStartPos = null;
+      this.conversationId = null;
+      this.markers.length = 0;
+      this.yPositions.length = 0;
+      this.visibleUserTurns.clear();
+      this.markerIndexByEl.clear();
+      this.truncateCache.clear();
+      this.starred.clear();
     }
 
     // --- Phase 9+: content observer & rebind ---
     attachContentObserver() {
-      if (!this.conversationContainer) return;
+      if (this.destroyed || !this.conversationContainer) return;
       try { this.mutationObserver?.disconnect(); } catch {}
       this.mutationObserver = new MutationObserver(() => {
+        if (this.destroyed) return;
         try { this.ensureContainersUpToDate(); } catch {}
         if (this.rebuildTimer) { try { clearTimeout(this.rebuildTimer); } catch {} }
-        this.rebuildTimer = setTimeout(() => { this.rebuildAndRefresh(); }, 250);
+        this.rebuildTimer = setTimeout(() => {
+          this.rebuildTimer = null;
+          if (!this.destroyed) this.rebuildAndRefresh();
+        }, 250);
       });
       try { this.mutationObserver.observe(this.conversationContainer, { childList: true, subtree: true }); } catch {}
     }
 
     rebuildAndRefresh() {
+      if (this.destroyed) return;
       try { this.rebuildMarkersPhase4(); } catch {}
       try { this.updateTimelineGeometry(); } catch {}
       try { this.updateVirtualRangeAndRender(); } catch {}
@@ -804,9 +877,11 @@
     }
 
     scheduleScrollSync() {
+      if (this.destroyed) return;
       if (this.scrollRafId !== null) return;
       this.scrollRafId = requestAnimationFrame(() => {
         this.scrollRafId = null;
+        if (this.destroyed) return;
         this.syncTimelineTrackToMain();
         this.updateVirtualRangeAndRender();
         this.computeActiveByScroll();
@@ -826,7 +901,7 @@
     }
 
     computeActiveByScroll() {
-      if (!this.scrollContainer || this.markers.length === 0) return;
+      if (this.destroyed || !this.scrollContainer || this.markers.length === 0) return;
       const containerRect = this.scrollContainer.getBoundingClientRect();
       const scrollTop = this.scrollContainer.scrollTop;
       const ref = scrollTop + this.scrollContainer.clientHeight * 0.45;
@@ -866,6 +941,7 @@
             const delay = Math.max(this.minActiveChangeInterval - elapsed, 0);
             this.activeChangeTimer = setTimeout(() => {
               this.activeChangeTimer = null;
+              if (this.destroyed) return;
               if (typeof this.pendingActiveIdx === 'number' && this.pendingActiveIdx !== this.activeIdx) {
                 this.activeIdx = this.pendingActiveIdx;
                 this.updateActiveDotUI();
@@ -884,11 +960,13 @@
 
     // --- Visibility observer helpers ---
     attachIntersectionObserver() {
+      if (this.destroyed) return;
       try { this.intersectionObserver?.disconnect(); } catch {}
       try { this.visibleUserTurns?.clear(); } catch {}
       const opts = { root: this.scrollContainer || null, rootMargin: "-40% 0px -59% 0px", threshold: 0.0 };
       try {
         this.intersectionObserver = new IntersectionObserver((entries) => {
+          if (this.destroyed) return;
           for (const entry of entries) {
             const el = entry.target;
             if (entry.isIntersecting) this.visibleUserTurns.add(el); else this.visibleUserTurns.delete(el);
@@ -900,7 +978,7 @@
     }
 
     updateIntersectionObserverTargets() {
-      if (!this.intersectionObserver) return;
+      if (this.destroyed || !this.intersectionObserver) return;
       try { this.intersectionObserver.disconnect(); } catch {}
       try { this.visibleUserTurns.clear(); } catch {}
       for (let i = 0; i < this.markers.length; i++) {
@@ -917,7 +995,8 @@
     }
 
     scrollToMessage(targetEl) {
-      if (!this.scrollContainer || !targetEl) return;
+      if (this.destroyed || !this.scrollContainer || !targetEl) return;
+      this.cancelJump();
       const containerRect = this.scrollContainer.getBoundingClientRect();
       const targetRect = targetEl.getBoundingClientRect();
       const to = targetRect.top - containerRect.top + this.scrollContainer.scrollTop;
@@ -925,25 +1004,45 @@
       const dist = to - from;
       const dur = 500;
       let t0 = null;
+      const generation = this.jumpGeneration;
+      this.jumpTarget = targetEl;
       const ease = (t, b, c, d) => { t /= d/2; if (t < 1) return c/2*t*t + b; t--; return -c/2*(t*(t-2)-1)+b; };
       const step = (ts) => {
+        this.jumpRafId = null;
+        if (this.destroyed || generation !== this.jumpGeneration || this.jumpTarget !== targetEl) return;
+        if (!targetEl.isConnected || !this.scrollContainer?.isConnected) { this.cancelJump(); return; }
         if (t0 === null) t0 = ts;
         const dt = ts - t0;
         const v = ease(dt, from, dist, dur);
         this.scrollContainer.scrollTop = v;
-        if (dt < dur) requestAnimationFrame(step); else this.scrollContainer.scrollTop = to;
+        if (dt < dur) this.jumpRafId = requestAnimationFrame(step);
+        else {
+          this.scrollContainer.scrollTop = to;
+          this.jumpTarget = null;
+        }
       };
-      requestAnimationFrame(step);
+      this.jumpRafId = requestAnimationFrame(step);
+    }
+
+    cancelJump() {
+      this.jumpGeneration++;
+      this.jumpTarget = null;
+      if (this.jumpRafId !== null) {
+        try { cancelAnimationFrame(this.jumpRafId); } catch {}
+        this.jumpRafId = null;
+      }
     }
 
     attachInteractions() {
       if (!this.timelineBar) return;
       // Click: jump to message
       this.onTimelineBarClick = (e) => {
+        if (this.destroyed) return;
         const dot = e.target.closest?.('.timeline-dot');
         if (!dot) return;
         const now = Date.now();
         if (now < (this.suppressClickUntil || 0)) { try { e.preventDefault(); e.stopPropagation(); } catch {} return; }
+        this.cancelJump();
         const id = dot.dataset.targetIdx;
         const m = this.markers.find(x => x.id === id);
         if (m?.el) this.scrollToMessage(m.el);
@@ -952,6 +1051,8 @@
 
       // Wheel: control main scroll
       this.onTimelineWheel = (e) => {
+        if (this.destroyed) return;
+        this.cancelJump();
         try { e.preventDefault(); } catch {}
         const delta = e.deltaY || 0;
         this.scrollContainer.scrollTop += delta;
@@ -959,6 +1060,20 @@
         this.showSlider();
       };
       try { this.timelineBar.addEventListener('wheel', this.onTimelineWheel, { passive: false }); } catch {}
+
+      this.onManualJumpCancel = (event) => {
+        if (this.destroyed) return;
+        if (event?.type === 'keydown') {
+          const target = event.target;
+          if (target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName || '')) return;
+          if (!['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) return;
+        }
+        this.cancelJump();
+      };
+      try { window.addEventListener('wheel', this.onManualJumpCancel, { capture: true, passive: true }); } catch {}
+      try { window.addEventListener('touchstart', this.onManualJumpCancel, { capture: true, passive: true }); } catch {}
+      try { window.addEventListener('touchmove', this.onManualJumpCancel, { capture: true, passive: true }); } catch {}
+      try { window.addEventListener('keydown', this.onManualJumpCancel, true); } catch {}
 
       // Tooltip interactions
       this.onTimelineBarOver = (e) => {
@@ -1018,6 +1133,7 @@
         try { dot.classList.add('holding'); } catch {}
         this.longPressTimer = setTimeout(() => {
           this.longPressTimer = null;
+          if (this.destroyed) return;
           if (!this.pressTargetDot) return;
           const id = this.pressTargetDot.dataset.targetIdx;
           this.toggleStar(id);
@@ -1085,10 +1201,12 @@
     }
 
     hideSliderDeferred() {
+      if (this.destroyed) return;
       if (this.sliderDragging || this.sliderAlwaysVisible) return;
       if (this.sliderFadeTimer) { try { clearTimeout(this.sliderFadeTimer); } catch {} }
       this.sliderFadeTimer = setTimeout(() => {
         this.sliderFadeTimer = null;
+        if (this.destroyed) return;
         try { this.ui.slider?.classList.remove('visible'); } catch {}
       }, this.sliderFadeDelay);
     }
@@ -1220,7 +1338,18 @@
       tip.setAttribute('data-placement', placement);
     }
 
+    scheduleTooltipReveal(tip) {
+      if (this.destroyed || !tip) return;
+      if (this.showRafId !== null) { try { cancelAnimationFrame(this.showRafId); } catch {} this.showRafId = null; }
+      this.showRafId = requestAnimationFrame(() => {
+        this.showRafId = null;
+        if (this.destroyed || this.ui.tooltip !== tip) return;
+        tip.classList.add('visible');
+      });
+    }
+
     showTooltipForDot(dot) {
+      if (this.destroyed) return;
       if (!this.ui.tooltip) return;
       try { if (this.tooltipHideTimer) { clearTimeout(this.tooltipHideTimer); this.tooltipHideTimer = null; } } catch {}
       const tip = this.ui.tooltip;
@@ -1236,12 +1365,14 @@
       tip.setAttribute('aria-hidden', 'false');
       if (alreadyVisibleForDot) return;
       if (this.showRafId !== null) { try { cancelAnimationFrame(this.showRafId); } catch {} this.showRafId = null; }
-      this.showRafId = requestAnimationFrame(() => { this.showRafId = null; tip.classList.add('visible'); });
+      this.scheduleTooltipReveal(tip);
     }
 
     hideTooltip(immediate = false) {
+      if (this.destroyed) return;
       if (!this.ui.tooltip) return;
       const doHide = () => {
+        if (this.destroyed) return;
         const dot = this.currentTooltipDot;
         try {
           if (!immediate && dot && (dot.matches(':hover') || document.activeElement === dot || dot.contains(document.activeElement))) {
@@ -1260,6 +1391,7 @@
     }
 
     refreshTooltipForDot(dot) {
+      if (this.destroyed) return;
       const tip = this.ui.tooltip;
       if (!tip || !tip.classList.contains('visible')) return;
       let fullText = (dot.getAttribute('aria-label') || '').trim();
