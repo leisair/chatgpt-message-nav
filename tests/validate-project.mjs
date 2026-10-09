@@ -8,6 +8,9 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const extensionRoot = path.join(root, 'extension');
 const manifest = JSON.parse(readFileSync(path.join(extensionRoot, 'manifest.json'), 'utf8'));
 const packageJson = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8'));
+const packageLock = JSON.parse(readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+assert.equal(packageLock.version, packageJson.version, 'lockfile version must match package.json');
+assert.equal(packageLock.packages[''].version, packageJson.version, 'lockfile root version must match package.json');
 
 assert.equal(
   packageJson.version,
