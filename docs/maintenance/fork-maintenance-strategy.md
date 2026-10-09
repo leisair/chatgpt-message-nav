@@ -1,0 +1,151 @@
+# Fork Maintenance Strategy
+
+这份文档记录本 fork 的维护策略和产品方向。它面向维护者，不是用户安装说明。
+
+## 背景
+
+上游项目已经较久没有明显维护，但本 fork 仍然希望保留向上游提交小型 PR 的可能。同时，维护者有自己的日常使用需求，插件可能会从单一的对话时间轴，逐步演化成更综合的 AI 网页增强插件。
+
+因此，本 fork 采用双轨策略：
+
+- 上游兼容轨：每个修复或平台支持保持小分支，方便单独向上游提交 PR。
+- 自维护产品轨：把已验证、符合个人使用习惯的改动合入自用主线，持续发布和日常使用。
+
+## 分支策略
+
+### 上游兼容分支
+
+每个上游友好的改动使用独立分支，分支只解决一个主题。
+
+示例：
+
+```text
+fix/chatgpt-marker-collapse-fallback
+fix/tooltip-hover-stability
+feature/grok-support
+```
+
+这些分支应该尽量：
+
+- 从 `origin/main` 或最新上游基线创建。
+- 避免混入无关功能、个人偏好、打包产物。
+- 保持 commit 和 PR 描述聚焦。
+- 即使上游长期未合并，也不要阻塞后续自用开发。
+
+### 自维护集成分支
+
+建议建立一个长期自用集成分支，例如：
+
+```text
+maintain/main
+```
+
+或：
+
+```text
+fork-maintained
+```
+
+这个分支用于合并所有已验证且自己需要的改动，包括上游尚未合并的修复和新功能。
+
+推荐合并方式：
+
+```bash
+git switch -c maintain/main origin/main
+git merge fix/chatgpt-marker-collapse-fallback
+git merge fix/tooltip-hover-stability
+git merge feature/grok-support
+```
+
+之后日常加载、测试、打包和发布都优先基于该集成分支。
+
+## PR 策略
+
+向上游提交 PR 时继续遵循小而清晰的原则。
+
+推荐拆分：
+
+- 一个 PR 修一个行为缺陷。
+- 一个 PR 支持一个新 provider。
+- 一个 PR 只做必要文档更新。
+
+不推荐：
+
+- 把 Grok 支持、tooltip 修复、个人偏好功能混在同一个 PR。
+- 为了等上游合并而停止维护自用分支。
+- 在上游 PR 中引入明显偏个人工作流的功能。
+
+## 产品方向
+
+原项目主线是 conversation timeline。本 fork 可以逐步扩展为更综合的 AI 网页增强插件，但需要避免一次性失控。
+
+建议把功能分成三层：
+
+1. 时间轴核心层
+   - 多 provider 时间轴。
+   - marker 跳转、tooltip、星标、虚拟化兼容。
+   - 这部分尽量保持上游可接受。
+
+2. 通用浏览增强层
+   - 更好的会话定位、当前段落追踪、快捷跳转。
+   - 更稳定的滚动和阅读体验。
+   - 可跨 ChatGPT、Gemini、DeepSeek、Grok 复用。
+
+3. 个人工作流层
+   - 面向维护者自己日常 ChatGPT 使用习惯的功能。
+   - 可以更激进，但应默认可关闭。
+   - 不一定适合提交给上游。
+
+当一个新功能明显脱离“时间轴”主题时，先放入自维护集成分支验证，再决定是否拆成独立模块或独立扩展。
+
+## 功能准入原则
+
+新增功能前先问四个问题：
+
+1. 这是修复通用问题，还是个人偏好？
+2. 它是否能在多个 AI 网站复用？
+3. 它是否应该默认开启？
+4. 它能否通过 provider 开关或功能开关关闭？
+
+推荐默认策略：
+
+- 通用稳定性修复：可以进入上游兼容分支。
+- 新 provider 支持：独立 feature 分支。
+- 个人效率功能：先进入自维护集成分支，默认可关闭。
+- 大型方向变化：先写内部设计文档，再实现。
+
+## 发布与打包
+
+不要把 `.crx`、`.pem` 或其他本地打包产物混进上游 PR。
+
+自维护发布可以单独记录版本，例如：
+
+```text
+upstream version: 3.3.0
+fork version: 3.3.0-fork.1
+```
+
+如果后续要长期发布 fork，可以再补充：
+
+- fork 名称。
+- 图标和描述是否需要区分上游。
+- Chrome Web Store 或私有安装方式。
+- changelog 规则。
+
+## 当前建议
+
+短期内建议维持三条线：
+
+```text
+fix/chatgpt-marker-collapse-fallback
+fix/tooltip-hover-stability
+feature/grok-support
+```
+
+并新建一个自用集成分支：
+
+```text
+maintain/main
+```
+
+后续个人功能先进入 `maintain/main` 或从它切出的 `feature/*` 分支。等功能稳定、边界清楚后，再判断是否值得整理成上游 PR。

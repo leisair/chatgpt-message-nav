@@ -1,0 +1,14 @@
+{
+  "name": "chatgpt-conversation-timeline",
+  "version": "3.3.3",
+  "private": true,
+  "description": "Development and regression-test tooling for the browser extension.",
+  "scripts": {
+    "test": "pwsh -NoProfile -File tests/run-all-tests.ps1",
+    "test:node": "pwsh -NoProfile -File tests/run-node-tests.ps1",
+    "test:browser": "pwsh -NoProfile -File tests/run-browser-tests.ps1"
+  },
+  "devDependencies": {
+    "playwright": "1.61.1"
+  }
+}

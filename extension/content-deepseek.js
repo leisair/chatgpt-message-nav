@@ -184,6 +184,7 @@
       this.tooltipHideDelay = 100;
       this.tooltipHideTimer = null;
       this.showRafId = null;
+      this.currentTooltipDot = null;
 
       // Long-press star
       this.longPressDuration = 550; // ms
@@ -886,6 +887,8 @@
     // Tooltip events
     this.onTimelineBarOver = (e) => {
       const dot = e.target.closest?.('.timeline-dot');
+      const fromDot = e.relatedTarget?.closest?.('.timeline-dot');
+      if (dot && fromDot === dot) return;
       if (dot) this.showTooltipForDot(dot);
     };
     this.onTimelineBarOut = (e) => {
@@ -1230,7 +1233,9 @@
     if (!this.ui.tooltip) return;
     try { if (this.tooltipHideTimer) { clearTimeout(this.tooltipHideTimer); this.tooltipHideTimer = null; } } catch {}
     const tip = this.ui.tooltip;
-    tip.classList.remove('visible');
+    const alreadyVisibleForDot = tip.classList.contains('visible') && this.currentTooltipDot === dot;
+    if (!alreadyVisibleForDot) tip.classList.remove('visible');
+    this.currentTooltipDot = dot;
     let fullText = (dot.getAttribute('aria-label') || '').trim();
     try { const id = dot.dataset.targetIdx; if (id && this.starred.has(id)) fullText = `★ ${fullText}`; } catch {}
     const p = this.computePlacementInfo(dot);
@@ -1238,6 +1243,7 @@
     tip.textContent = layout.text;
     this.placeTooltipAt(dot, p.placement, p.width, layout.height);
     tip.setAttribute('aria-hidden', 'false');
+    if (alreadyVisibleForDot) return;
     if (this.showRafId !== null) { try { cancelAnimationFrame(this.showRafId); } catch {} this.showRafId = null; }
     this.showRafId = requestAnimationFrame(() => { this.showRafId = null; tip.classList.add('visible'); });
   };
@@ -1245,8 +1251,16 @@
   DeepseekTimeline.prototype.hideTooltip = function(immediate = false) {
     if (!this.ui.tooltip) return;
     const doHide = () => {
+      const dot = this.currentTooltipDot;
+      try {
+        if (!immediate && dot && (dot.matches(':hover') || document.activeElement === dot || dot.contains(document.activeElement))) {
+          this.tooltipHideTimer = null;
+          return;
+        }
+      } catch {}
       this.ui.tooltip.classList.remove('visible');
       this.ui.tooltip.setAttribute('aria-hidden', 'true');
+      this.currentTooltipDot = null;
       this.tooltipHideTimer = null;
     };
     if (immediate) return doHide();

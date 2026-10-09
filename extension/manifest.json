@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "ChatGPT Conversation Timeline",
-  "version": "3.3.0",
-  "description": "Adds a navigation timeline to your ChatGPT, DeepSeek, and Gemini conversations for easy navigation.",
+  "version": "3.3.3",
+  "description": "Adds a navigation timeline to your ChatGPT, DeepSeek, Gemini, and Grok conversations for easy navigation.",
   "action": {
     "default_popup": "popup.html",
     "default_title": "会话时间轴"
@@ -22,30 +22,64 @@
         "https://chatgpt.com/*",
         "https://chat.openai.com/*"
       ],
-      "js": ["chatgpt-initial-jump-utils.js", "content-chatgpt.js"],
-      "css": ["styles-chatgpt.css"]
+      "js": [
+        "chatgpt-initial-jump-utils.js",
+        "chatgpt-conversation-utils.js",
+        "chatgpt-navigation-controller.js",
+        "chatgpt-page-adapter.js",
+        "chatgpt-diagnostics.js",
+        "chatgpt-highlighter-utils.js",
+        "content-chatgpt.js",
+        "content-chatgpt-highlighter.js"
+      ],
+      "css": [
+        "styles-chatgpt.css"
+      ]
     },
     {
       "matches": [
         "https://chatgpt.com/*",
         "https://chat.openai.com/*"
       ],
-      "js": ["fiber-bridge-chatgpt.js"],
-      "world": "MAIN"
+      "js": [
+        "chatgpt-conversation-utils.js",
+        "fiber-bridge-chatgpt.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
     },
     {
       "matches": [
         "https://chat.deepseek.com/*"
       ],
-      "js": ["content-deepseek.js"],
-      "css": ["styles-deepseek.css"]
+      "js": [
+        "content-deepseek.js"
+      ],
+      "css": [
+        "styles-deepseek.css"
+      ]
     },
     {
       "matches": [
         "https://gemini.google.com/*"
       ],
-      "js": ["content-gemini.js"],
-      "css": ["styles-gemini.css"]
+      "js": [
+        "content-gemini.js"
+      ],
+      "css": [
+        "styles-gemini.css"
+      ]
+    },
+    {
+      "matches": [
+        "https://grok.com/*"
+      ],
+      "js": [
+        "content-grok.js"
+      ],
+      "css": [
+        "styles-grok.css"
+      ]
     }
   ]
 }

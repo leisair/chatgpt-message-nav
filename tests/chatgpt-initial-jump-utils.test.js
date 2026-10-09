@@ -122,12 +122,12 @@ run('shouldRunTimelineJump still allows first-load clicks on a different marker'
   }), true);
 });
 
-run('shouldRunTimelineJump ignores clicks on the already active marker after readiness', () => {
+run('shouldRunTimelineJump allows returning to the active marker after readiness', () => {
   assert.equal(shouldRunTimelineJump({
     targetId: 'turn-4',
     activeTurnId: 'turn-4',
     initialJumpReady: true
-  }), false);
+  }), true);
 });
 
 run('selectActiveIndex uses measured live positions instead of stale visible hints', () => {
@@ -180,11 +180,15 @@ run('normalizeMarkerRatios keeps previous stable ratios when live anchors are no
   }), [0, 0.24, 0.48, 1]);
 });
 
-run('normalizeMarkerRatios falls back to zeros when bad anchors have no stable previous ratios', () => {
+run('normalizeMarkerRatios spreads markers when bad anchors have no stable previous ratios', () => {
   assert.deepEqual(normalizeMarkerRatios({
     positions: [120, 620, 590, 2220],
     previous: [undefined, undefined, undefined, undefined]
-  }), [0, 0, 0, 0]);
+  }), [0, 1 / 3, 2 / 3, 1]);
+});
+
+run('normalizeMarkerRatios spreads unmeasurable markers on first render', () => {
+  assert.deepEqual(normalizeMarkerRatios({ positions: [NaN, NaN, NaN] }), [0, 0.5, 1]);
 });
 
 run('normalizeMarkerRatios keeps previous stable ratios when a delayed rebuild is severely skewed', () => {

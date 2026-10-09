@@ -1,7 +1,14 @@
 const InitialJumpUtils = globalThis.ChatGPTInitialJumpUtils;
+const ConversationUtils = globalThis.ChatGPTConversationUtils;
+const NavigationControllerApi = globalThis.ChatGPTNavigationController;
+const PageAdapterApi = globalThis.ChatGPTPageAdapter;
+const DiagnosticsApi = globalThis.ChatGPTTimelineDiagnostics;
 
 class TimelineManager {
-    constructor() {
+    constructor(retiredTurns = new Set()) {
+        this.destroyed = false;
+        this.cancelMountedTurnWait = null;
+        this.retiredTurns = retiredTurns;
         this.scrollContainer = null;
         this.conversationContainer = null;
         this.markers = [];
@@ -23,8 +30,6 @@ class TimelineManager {
         this.onWindowResize = null;
         this.onTimelineWheel = null;
         this.scrollRafId = null;
-        this.smoothScrollRafId = null;
-        this.smoothScrollSession = 0;
         this.scrollCorrectionRafId = null;
         this.scrollCorrectionSession = 0;
         this.initialJumpRafId = null;
@@ -34,12 +39,21 @@ class TimelineManager {
         this.initialJumpStartedAt = 0;
         this.initialJumpReadyDeadline = 0;
         this.pendingInitialJump = null;
+        this.pendingVirtualJumpId = null;
+        this.virtualJumpSession = null;
+        this.virtualJumpTimers = new Set();
+        this.timelineUiFreeze = null;
+        this.timelineUiFreezeTimer = null;
+        this.onManualVirtualScrollIntent = null;
+        this.completeConversationTurns = [];
         this.scrollAnchoringRestoreValue = null;
         this.scrollAnchoringLockCount = 0;
         this.lastActiveChangeTime = 0;
         this.minActiveChangeInterval = 120; // ms
         this.pendingActiveId = null;
         this.activeChangeTimer = null;
+        this.activeNavigationLock = null;
+        this.activeNavigationLockTimer = null;
         this.tooltipHideDelay = 100;
         this.tooltipHideTimer = null;
         this.measureEl = null; // legacy DOM measurer (kept as fallback)
@@ -47,6 +61,7 @@ class TimelineManager {
         this.measureCanvas = null;
         this.measureCtx = null;
         this.showRafId = null;
+        this.currentTooltipDot = null;
         // Long-canvas scrollable track (Linked mode)
         this.ui.track = null;
         this.ui.trackContent = null;
@@ -83,6 +98,30 @@ class TimelineManager {
         this.starred = new Set();
         this.markerMap = new Map();
         this.conversationId = this.extractConversationIdFromPath(location.pathname);
+        this.diagnostics = new DiagnosticsApi.TimelineDiagnosticBuffer({ limit: 120 });
+        this.navigationController = new NavigationControllerApi.NavigationSessionController({
+            onTransition: ({ previousState, state, session }) => {
+                this.diagnostics.record('navigation-state', {
+                    conversationId: session.conversationId,
+                    requestId: session.requestId,
+                    targetId: session.targetId,
+                    targetIndex: session.targetIndex,
+                    previousState,
+                    state,
+                    strategy: session.strategy,
+                    reason: session.reason,
+                    durationMs: state === 'completed' || state === 'failed' || state === 'cancelled'
+                        ? Math.max(0, (session.finishedAt || Date.now()) - session.startedAt)
+                        : undefined
+                });
+            }
+        });
+        this.pageAdapter = new PageAdapterApi.ChatGPTPageAdapter({
+            target: document,
+            conversationId: this.conversationId,
+            retiredTurns: this.retiredTurns,
+            conversationUtils: ConversationUtils
+        });
         // Long-press gesture state
         this.longPressDuration = 550; // ms
         this.longPressMoveTolerance = 6; // px
@@ -113,13 +152,21 @@ class TimelineManager {
 
     async init() {
         const elementsFound = await this.findCriticalElements();
-        if (!elementsFound) return;
+        if (!elementsFound || this.destroyed || this.conversationId !== this.extractConversationIdFromPath(location.pathname)) return;
+        this.pageAdapter.setConversationId(this.conversationId);
         
         this.injectTimelineUI();
         this.setupEventListeners();
         this.setupObservers();
         // Force an immediate first build so dots appear without waiting for mutations
-        try { this.recalculateAndRenderMarkers(); } catch {}
+        try {
+            this.recalculateAndRenderMarkers();
+        } catch {
+            this.diagnostics.record('initial-render-failed', {
+                conversationId: this.conversationId,
+                reason: 'marker-render-exception'
+            });
+        }
         // Load persisted star markers for current conversation
         this.conversationId = this.extractConversationIdFromPath(location.pathname);
         this.loadStars();
@@ -144,21 +191,9 @@ class TimelineManager {
     }
 
     async findCriticalElements() {
-        const firstTurn = await this.waitForElement('[data-turn-id]');
+        const firstTurn = await this.waitForMountedTurn();
         if (!firstTurn) return false;
-
-        // Find lowest common ancestor that contains ALL turn elements
-        const allTurns = document.querySelectorAll('[data-turn-id]');
-        let root = firstTurn.parentElement;
-        while (root && root !== document.body) {
-            let allInside = true;
-            for (let i = 0; i < allTurns.length; i++) {
-                if (!root.contains(allTurns[i])) { allInside = false; break; }
-            }
-            if (allInside) break;
-            root = root.parentElement;
-        }
-        this.conversationContainer = root || firstTurn.parentElement;
+        this.conversationContainer = this.pageAdapter.findConversationRoot(document);
         if (!this.conversationContainer) return false;
 
         this.scrollContainer = this.getScrollableAncestor(this.conversationContainer);
@@ -248,15 +283,46 @@ class TimelineManager {
         }
     }
 
+    requestConversationIndex() {
+        this.pageAdapter.requestConversationIndex();
+    }
+
+    applyConversationIndex(snapshot) {
+        if (this.destroyed || this.conversationId !== this.extractConversationIdFromPath(location.pathname)) return;
+        const conversationId = String(snapshot?.conversationId || '').trim();
+        if (!conversationId || conversationId !== this.conversationId || !Array.isArray(snapshot?.turns)) return;
+        const turns = snapshot.turns.map(turn => ({
+            id: String(turn?.id || '').trim(),
+            summary: this.normalizeText(turn?.summary || '')
+        })).filter(turn => turn.id);
+        if (!turns.length) return;
+        this.cancelSmoothScroll();
+        this.cancelVirtualJump({ reason: 'conversation-index-changed' });
+        this.completeConversationTurns = turns;
+        this.diagnostics.record('conversation-index', {
+            conversationId,
+            revision: snapshot.revision,
+            markerCount: turns.length,
+            mountedCount: this.pageAdapter.getMountedUserTurns(this.conversationContainer).length
+        });
+        for (const turn of turns) {
+            if (turn.summary) this.summaryCache.set(turn.id, turn.summary);
+        }
+        this.recalculateAndRenderMarkers();
+    }
+
     recalculateAndRenderMarkers() {
+        if (this.destroyed || this.conversationId !== this.extractConversationIdFromPath(location.pathname)) return;
         this.perfStart('recalc');
         if (!this.conversationContainer || !this.ui.timelineBar || !this.scrollContainer) return;
 
-        const userTurnElements = this.conversationContainer.querySelectorAll('[data-turn="user"]');
+        const userTurnElements = this.pageAdapter.getMountedUserTurns(this.conversationContainer);
+        const hasCompleteConversationIndex = this.completeConversationTurns.length > 0;
+        const preserveTimelineUi = this.isTimelineUiFrozen();
         // Reset visible window to avoid cleaning with stale indices after rebuild
-        this.visibleRange = { start: 0, end: -1 };
+        if (!preserveTimelineUi) this.visibleRange = { start: 0, end: -1 };
         // If the conversation is transiently empty (branch switching), don't wipe UI immediately
-        if (userTurnElements.length === 0) {
+        if (userTurnElements.length === 0 && !hasCompleteConversationIndex) {
             if (!this.zeroTurnsTimer) {
                 this.zeroTurnsTimer = setTimeout(() => {
                     this.zeroTurnsTimer = null;
@@ -267,65 +333,89 @@ class TimelineManager {
         }
         if (this.zeroTurnsTimer) { try { clearTimeout(this.zeroTurnsTimer); } catch {} this.zeroTurnsTimer = null; }
         // Extract React fiber text for virtualized elements before building markers
-        try { this.extractFiberTexts(); } catch {}
-        // Clear old dots from track/content (now that we know content exists)
-        (this.ui.trackContent || this.ui.timelineBar).querySelectorAll('.timeline-dot').forEach(n => n.remove());
+        const previousMarkersById = new Map(this.markers.map(marker => [marker.id, marker]));
+        // A virtual target briefly mounts additional turns. Keep the existing
+        // dots in place during that hand-off so the timeline itself does not
+        // blink while the page is beginning its controlled scroll.
+        if (!preserveTimelineUi) {
+            (this.ui.trackContent || this.ui.timelineBar).querySelectorAll('.timeline-dot').forEach(n => n.remove());
+        }
 
-        const turnElements = Array.from(userTurnElements);
-        const measuredPositions = turnElements.map(el => this.getElementScrollAnchorTop(el));
-        const firstTurnOffset = measuredPositions[0] || 0;
-        const lastTurnOffset = measuredPositions[measuredPositions.length - 1] || firstTurnOffset;
-        const contentSpan = Math.max(1, lastTurnOffset - firstTurnOffset);
+        const renderedTurnsById = new Map(userTurnElements.map(el => [this.pageAdapter.getTurnIdFromElement(el), el]));
+        const turnSources = hasCompleteConversationIndex
+            ? this.completeConversationTurns.map(turn => ({
+                id: turn.id,
+                element: renderedTurnsById.get(turn.id) || null,
+                summary: turn.summary || ''
+            }))
+            : userTurnElements.map(el => ({
+                id: this.pageAdapter.getTurnIdFromElement(el),
+                element: el,
+                summary: this.resolveSummary(el)
+            })).filter(turn => turn.id);
+        if (!turnSources.length) return;
+
+        const measuredPositions = turnSources.map(turn => turn.element ? this.getElementScrollAnchorTop(turn.element) : NaN);
         const previousRatiosById = new Map(this.markers.map(marker => [marker.id, marker.baseN ?? marker.n ?? 0]));
-        const previousRatios = turnElements.map(el => previousRatiosById.get(el.dataset.turnId));
-        const markerRatios = InitialJumpUtils.normalizeMarkerRatios({
-            positions: measuredPositions,
-            previous: previousRatios,
-            preservePreviousOnSkew: previousRatiosById.size > 0
-        });
-
-        // Cache for scroll mapping
-        this.firstUserTurnOffset = firstTurnOffset;
-        this.contentSpanPx = contentSpan;
-        this.markerScrollPositions = measuredPositions;
+        const previousRatios = turnSources.map(turn => previousRatiosById.get(turn.id));
+        const markerRatios = hasCompleteConversationIndex
+            ? turnSources.map((_, index) => turnSources.length <= 1 ? 0 : index / (turnSources.length - 1))
+            : InitialJumpUtils.normalizeMarkerRatios({
+                positions: measuredPositions,
+                previous: previousRatios,
+                preservePreviousOnSkew: previousRatiosById.size > 0
+            });
 
         // Build markers with normalized position along conversation
         this.markerMap.clear();
-        this.markers = turnElements.map((el, index) => {
+        this.markers = turnSources.map((turn, index) => {
             let n = markerRatios[index];
             n = Math.max(0, Math.min(1, n));
             const m = {
-                id: el.dataset.turnId,
-                element: el,
-                summary: this.resolveSummary(el),
+                id: turn.id,
+                element: turn.element,
+                summary: this.normalizeText(turn.summary || (turn.element ? this.resolveSummary(turn.element) : '')),
                 n,
                 baseN: n,
-                dotElement: null,
+                dotElement: previousMarkersById.get(turn.id)?.dotElement?.isConnected
+                    ? previousMarkersById.get(turn.id).dotElement
+                    : null,
                 starred: false,
             };
             try { m.starred = this.starred.has(m.id); } catch {}
             this.markerMap.set(m.id, m);
             return m;
         });
+        this.refreshMarkerScrollPositions();
         // Bump version after markers are rebuilt to invalidate concurrent passes
         this.markersVersion++;
 
-        // Compute geometry and virtualize render
-        this.updateTimelineGeometry();
+        // Compute geometry and virtualize render. During a virtual jump this
+        // work is deferred until the page animation finishes, preventing a
+        // track re-centre or dot remount from being visible mid-transition.
+        if (!preserveTimelineUi) this.updateTimelineGeometry();
         if (!this.activeTurnId && this.markers.length > 0) {
             this.activeTurnId = this.markers[this.markers.length - 1].id;
         }
-        this.syncTimelineTrackToMain();
-        this.updateVirtualRangeAndRender();
+        if (!preserveTimelineUi) {
+            this.syncTimelineTrackToMain();
+            this.updateVirtualRangeAndRender();
+        }
         // Ensure active class is applied after dots are created
         this.updateActiveDotUI();
-        this.scheduleScrollSync();
+        if (!preserveTimelineUi) this.scheduleScrollSync();
+        this.completePendingVirtualJump();
         this.perfEnd('recalc');
     }
     
     setupObservers() {
         this.mutationObserver = new MutationObserver(() => {
+            this.requestConversationIndex();
             try { this.ensureContainersUpToDate(); } catch {}
+            // A force-rendered ChatGPT turn may only exist briefly. Complete
+            // the precise jump in this mutation batch instead of waiting for
+            // the normal 350 ms marker rebuild debounce.
+            if (this.pendingVirtualJumpId) this.completePendingVirtualJump();
             this.debouncedRecalculateAndRender();
             this.updateIntersectionObserverTargets();
         });
@@ -376,19 +466,8 @@ class TimelineManager {
 
     // Ensure our conversation/scroll containers are still current after DOM replacements
     ensureContainersUpToDate() {
-        const first = document.querySelector('[data-turn-id]');
-        if (!first) return;
-        // Find lowest common ancestor containing all turns (same logic as findCriticalElements)
-        const allTurns = document.querySelectorAll('[data-turn-id]');
-        let newConv = first.parentElement;
-        while (newConv && newConv !== document.body) {
-            let allInside = true;
-            for (let i = 0; i < allTurns.length; i++) {
-                if (!newConv.contains(allTurns[i])) { allInside = false; break; }
-            }
-            if (allInside) break;
-            newConv = newConv.parentElement;
-        }
+        const newConv = this.pageAdapter.findConversationRoot(document);
+        if (!newConv) return;
         if (newConv && newConv !== this.conversationContainer) {
             // Rebind observers and listeners to the new conversation root
             this.rebindConversationContainer(newConv);
@@ -435,7 +514,7 @@ class TimelineManager {
         if (!this.intersectionObserver || !this.conversationContainer) return;
         this.intersectionObserver.disconnect();
         this.visibleUserTurns.clear();
-        const userTurns = this.conversationContainer.querySelectorAll('[data-turn="user"][data-turn-id]');
+        const userTurns = this.pageAdapter.getMountedUserTurns(this.conversationContainer);
         userTurns.forEach(el => this.intersectionObserver.observe(el));
     }
 
@@ -449,14 +528,40 @@ class TimelineManager {
                     return;
                 }
                 const targetId = dot.dataset.targetTurnId;
-                const targetElement = this.conversationContainer.querySelector(`[data-turn-id="${targetId}"]`);
-                if (targetElement) {
-                    // Only scroll; let scroll-based computation set active to avoid double-flash
-                    this.queueOrRunTimelineJump(targetId);
-                }
+                if (targetId && this.markerMap.has(targetId)) this.queueOrRunTimelineJump(targetId);
             }
         };
         this.ui.timelineBar.addEventListener('click', this.onTimelineBarClick);
+        this.pageAdapter.subscribe({
+            onSnapshot: snapshot => this.applyConversationIndex(snapshot),
+            onRevealResult: detail => this.handleVirtualJumpResult(detail),
+            onRevealStabilized: detail => this.handleVirtualJumpStabilized(detail),
+            onDiagnostic: detail => this.diagnostics.record(`bridge-${detail.event || 'diagnostic'}`, detail)
+        });
+        this.onManualVirtualScrollIntent = event => {
+            if (!this.virtualJumpSession && !this.isScrolling && !this.activeNavigationLock) return;
+            if (event?.type !== 'keydown' && event.target?.closest?.('.chatgpt-timeline-bar, .timeline-left-slider')) return;
+            if (event?.type === 'keydown') {
+                const tag = String(event.target?.tagName || '').toLowerCase();
+                if (event.target?.isContentEditable || tag === 'input' || tag === 'textarea' || tag === 'select') return;
+                if (!['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) return;
+            }
+            const virtualSession = this.virtualJumpSession;
+            if (virtualSession && this.activeTurnId === virtualSession.targetId && virtualSession.previousActiveId) {
+                this.activeTurnId = virtualSession.previousActiveId;
+                this.pendingActiveId = null;
+                this.updateActiveDotUI();
+            }
+            this.cancelSmoothScroll();
+            this.cancelVirtualJump({ reason: 'manual-input' });
+            this.releaseActiveNavigationLock(null, false);
+            this.suppressActiveUntil = 0;
+            this.scheduleScrollSync();
+        };
+        document.addEventListener('wheel', this.onManualVirtualScrollIntent, { capture: true, passive: true });
+        document.addEventListener('touchstart', this.onManualVirtualScrollIntent, { capture: true, passive: true });
+        document.addEventListener('keydown', this.onManualVirtualScrollIntent, true);
+        this.requestConversationIndex();
         // Long-press gesture on dots (delegated on bar)
         this.onPointerDown = (ev) => {
             const dot = ev.target.closest?.('.timeline-dot');
@@ -509,6 +614,8 @@ class TimelineManager {
         // Tooltip interactions (delegated)
         this.onTimelineBarOver = (e) => {
             const dot = e.target.closest('.timeline-dot');
+            const fromDot = e.relatedTarget?.closest?.('.timeline-dot');
+            if (dot && fromDot === dot) return;
             if (dot) this.showTooltipForDot(dot);
         };
         this.onTimelineBarOut = (e) => {
@@ -667,11 +774,7 @@ class TimelineManager {
     }
     
     cancelSmoothScroll() {
-        this.smoothScrollSession++;
-        if (this.smoothScrollRafId !== null) {
-            try { cancelAnimationFrame(this.smoothScrollRafId); } catch {}
-            this.smoothScrollRafId = null;
-        }
+        this.navigationController.stopAnimation();
         this.isScrolling = false;
         this.unlockScrollAnchoring();
     }
@@ -778,14 +881,19 @@ class TimelineManager {
     resolvePendingJumpTarget(pending = this.pendingInitialJump) {
         const targetId = String(pending?.targetId || '').trim();
         if (!targetId || !this.conversationContainer) return null;
-        const turnElement = this.conversationContainer.querySelector(`[data-turn-id="${CSS.escape(targetId)}"]`);
+        const markerElement = this.markerMap.get(targetId)?.element;
+        const turnElement = markerElement?.isConnected
+            ? markerElement
+            : this.pageAdapter.getMountedTurn(this.conversationContainer, targetId);
         const targetElement = this.resolveTurnScrollAnchor(turnElement);
-        if (!targetElement) return null;
         return { targetId, turnElement, targetElement };
     }
 
     resolveTurnScrollAnchor(turnElement) {
         if (!turnElement) return null;
+        const modernUserText = turnElement.hasAttribute?.('data-turn-key')
+            ? this.pageAdapter.getUserTextRoot(turnElement) : null;
+        if (modernUserText) return modernUserText;
         const textSelectors = [
             '.whitespace-pre-wrap',
             '[dir="auto"]',
@@ -886,7 +994,25 @@ class TimelineManager {
             this.markerScrollPositions = [];
             return this.markerScrollPositions;
         }
-        const positions = this.markers.map(marker => this.getElementScrollAnchorTop(marker.element));
+        const known = this.markers.map((marker, index) => ({
+            index,
+            position: marker.element?.isConnected ? this.getElementScrollAnchorTop(marker.element) : NaN
+        })).filter(entry => Number.isFinite(entry.position));
+        const fallbackGap = Math.max(600, Number(this.scrollContainer?.clientHeight) || 0);
+        const firstKnown = known[0];
+        const lastKnown = known[known.length - 1];
+        const inferredGap = known.length >= 2 && lastKnown.index > firstKnown.index
+            ? (lastKnown.position - firstKnown.position) / (lastKnown.index - firstKnown.index)
+            : fallbackGap;
+        const gap = Number.isFinite(inferredGap) && inferredGap > 1 ? inferredGap : fallbackGap;
+        const positions = this.markers.map((marker, index) => {
+            if (marker.element?.isConnected) return this.getElementScrollAnchorTop(marker.element);
+            const next = known.find(entry => entry.index > index);
+            const previous = known.slice().reverse().find(entry => entry.index < index);
+            if (previous) return previous.position + gap * (index - previous.index);
+            if (next) return next.position - gap * (next.index - index);
+            return index * gap;
+        });
         this.markerScrollPositions = positions;
         const first = positions[0] || 0;
         const last = positions[positions.length - 1] || first;
@@ -900,7 +1026,7 @@ class TimelineManager {
         const pendingTarget = this.resolvePendingJumpTarget();
         let anchorTop = pendingTarget?.targetElement ? this.getTargetScrollTop(pendingTarget.targetElement) : NaN;
         if (!Number.isFinite(anchorTop)) {
-            const probeTarget = this.markers[0]?.element || this.conversationContainer?.querySelector?.('[data-turn="user"][data-turn-id]');
+            const probeTarget = this.markers[0]?.element || this.pageAdapter.getFirstMountedUserTurn(this.conversationContainer);
             anchorTop = this.getTargetScrollTop(probeTarget);
         }
         return {
@@ -925,7 +1051,10 @@ class TimelineManager {
             this.activeTurnId = pending.targetId;
             this.pendingActiveId = null;
             this.updateActiveDotUI();
-            this.smoothScrollTo(pending.targetElement);
+            this.smoothScrollTo(pending.targetElement, 600, {
+                targetId: pending.targetId,
+                previousActiveId: pending.previousActiveId
+            });
         }
     }
 
@@ -971,10 +1100,320 @@ class TimelineManager {
         this.initialJumpRafId = requestAnimationFrame(tick);
     }
 
-    queueOrRunTimelineJump(targetId) {
+    scheduleVirtualJumpTimer(callback, delay) {
+        const timer = setTimeout(() => {
+            this.virtualJumpTimers.delete(timer);
+            callback();
+        }, delay);
+        this.virtualJumpTimers.add(timer);
+        return timer;
+    }
+
+    clearVirtualJumpPreparation(session) {
+        this.stopVirtualJumpScrollGuard(session);
+        if (session?.settleRafId != null) {
+            try { cancelAnimationFrame(session.settleRafId); } catch {}
+            session.settleRafId = null;
+        }
+        if (session?.handoffRafId != null) {
+            try { cancelAnimationFrame(session.handoffRafId); } catch {}
+            session.handoffRafId = null;
+        }
+        for (const timer of this.virtualJumpTimers) {
+            try { clearTimeout(timer); } catch {}
+        }
+        this.virtualJumpTimers.clear();
+        this.pendingVirtualJumpId = null;
+        if (session?.anchoringLocked) {
+            session.anchoringLocked = false;
+            this.unlockScrollAnchoring();
+        }
+    }
+
+    cancelVirtualJump(options = {}) {
+        const session = this.virtualJumpSession;
+        this.clearVirtualJumpPreparation(session);
+        if (session && this.navigationController.isCurrent(session)) {
+            if (options.outcome === 'failed') {
+                this.navigationController.fail(session, options.reason || 'failed');
+            } else if (options.outcome === 'completed') {
+                this.navigationController.complete(session);
+            } else {
+                this.navigationController.cancel(session, options.reason || 'cancelled');
+            }
+        }
+        this.virtualJumpSession = null;
+        if (!options.keepActiveLock) this.releaseActiveNavigationLock(session, false);
+        if (!options.keepTimelineUiFreeze) this.releaseTimelineUiFreeze(session);
+        const requestId = String(session?.requestId || '').trim();
+        if (requestId) this.pageAdapter.cancelReveal(requestId);
+        if (!options.keepActiveSuppression) this.suppressActiveUntil = 0;
+    }
+
+    isTimelineUiFrozen() {
+        return !!this.timelineUiFreeze?.session;
+    }
+
+    freezeTimelineUi(session) {
+        if (!session) return;
+        if (this.timelineUiFreezeTimer) {
+            try { clearTimeout(this.timelineUiFreezeTimer); } catch {}
+            this.timelineUiFreezeTimer = null;
+        }
+        this.timelineUiFreeze = { session };
+    }
+
+    releaseTimelineUiFreeze(session, delay = 0) {
+        const frozen = this.timelineUiFreeze;
+        if (!frozen || (session && frozen.session !== session)) return;
+        if (this.timelineUiFreezeTimer) {
+            try { clearTimeout(this.timelineUiFreezeTimer); } catch {}
+            this.timelineUiFreezeTimer = null;
+        }
+        const release = () => {
+            this.timelineUiFreezeTimer = null;
+            if (!this.timelineUiFreeze || (session && this.timelineUiFreeze.session !== session)) return;
+            this.timelineUiFreeze = null;
+            this.updateTimelineGeometry();
+            this.syncTimelineTrackToMain();
+            this.updateVirtualRangeAndRender();
+            this.updateActiveDotUI();
+            this.scheduleScrollSync();
+            const requestId = String(session?.requestId || '').trim();
+            if (requestId) {
+                this.pageAdapter.releaseRevealBlock(requestId);
+            }
+        };
+        if (delay > 0) {
+            this.timelineUiFreezeTimer = setTimeout(release, delay);
+        } else {
+            release();
+        }
+    }
+
+    beginVirtualJump(targetId) {
+        const targetIndex = this.markers.findIndex(marker => marker.id === targetId);
+        if (targetIndex < 0) return;
+        this.cancelSmoothScroll();
+        this.cancelVirtualJump({ reason: 'superseded' });
+        // A previous controlled animation may already have handed off its
+        // virtual session.  A new click supersedes it immediately instead of
+        // leaving its native scroll block alive until a guessed timeout.
+        if (this.timelineUiFreeze?.session) {
+            this.releaseTimelineUiFreeze(this.timelineUiFreeze.session);
+        }
+        const { session } = this.navigationController.start({
+            conversationId: this.conversationId,
+            targetId,
+            targetIndex,
+            strategy: 'fiber',
+            originScrollTop: Number(this.scrollContainer?.scrollTop) || 0,
+            previousActiveId: this.activeTurnId
+        });
+        const requestId = session.requestId;
+        this.virtualJumpSession = session;
+        this.pendingVirtualJumpId = targetId;
+        this.suppressActiveUntil = Number.POSITIVE_INFINITY;
+        // Match mounted turns: a click selects its marker immediately.  The
+        // page may need a moment to materialize the virtual turn, but that is
+        // not a reason to leave the user's selection looking unresponsive.
+        this.lockActiveTurnForNavigation(session);
+        this.freezeTimelineUi(session);
+        // Disable browser anchoring before React changes the virtual-list
+        // placeholders.  This is deliberately earlier than the animation.
+        this.lockScrollAnchoring();
+        session.anchoringLocked = true;
+        this.startVirtualJumpScrollGuard(session);
+        this.pageAdapter.blockRevealScroll({ targetId, requestId, sessionId: requestId });
+        this.requestFiberVirtualJump(session);
+    }
+
+    isCurrentVirtualJump(session) {
+        return this.navigationController?.isCurrent?.(session) || false;
+    }
+
+    holdVirtualJumpOrigin(session) {
+        const container = session?.guardContainer;
+        if (!container || container !== this.scrollContainer) return;
+        const origin = Number(session.originScrollTop) || 0;
+        if (Math.abs((Number(container.scrollTop) || 0) - origin) > 0.5) container.scrollTop = origin;
+    }
+
+    startVirtualJumpScrollGuard(session) {
+        if (!session || !this.scrollContainer) return;
+        session.guardContainer = this.scrollContainer;
+        session.guardActive = true;
+        // rAF alone lets a native write remain visible for one frame.  The
+        // scroll listener restores the origin in the same event turn; rAF is
+        // retained only as a fallback for non-event scroll mutations.
+        session.guardOnScroll = () => this.holdVirtualJumpOrigin(session);
+        try { session.guardContainer.addEventListener('scroll', session.guardOnScroll, { passive: true }); } catch {}
+        const tick = () => {
+            session.guardRafId = null;
+            if (!session.guardActive || !this.isCurrentVirtualJump(session)) return;
+            this.holdVirtualJumpOrigin(session);
+            session.guardRafId = requestAnimationFrame(tick);
+        };
+        this.holdVirtualJumpOrigin(session);
+        session.guardRafId = requestAnimationFrame(tick);
+    }
+
+    stopVirtualJumpScrollGuard(session) {
+        if (!session) return;
+        session.guardActive = false;
+        if (session.guardContainer && session.guardOnScroll) {
+            try { session.guardContainer.removeEventListener('scroll', session.guardOnScroll); } catch {}
+        }
+        session.guardOnScroll = null;
+        if (session.guardRafId != null) {
+            try { cancelAnimationFrame(session.guardRafId); } catch {}
+            session.guardRafId = null;
+        }
+        this.holdVirtualJumpOrigin(session);
+    }
+
+    requestFiberVirtualJump(session) {
+        if (!this.isCurrentVirtualJump(session) || this.completePendingVirtualJump()) return;
+        session.strategy = 'virtual-list-key';
+        session.fiberTimeout = this.scheduleVirtualJumpTimer(() => {
+            session.fiberTimeout = null;
+            if (!this.isCurrentVirtualJump(session) || this.completePendingVirtualJump()) return;
+            this.failVirtualReveal(session);
+        }, 1000);
+        this.pageAdapter.requestReveal({
+            targetId: session.targetId,
+            targetIndex: session.targetIndex,
+            requestId: session.requestId,
+            sessionId: session.requestId
+        });
+    }
+
+    handleVirtualJumpResult(detail) {
+        const session = this.virtualJumpSession;
+        if (!ConversationUtils?.isMatchingJumpResult?.(session, detail)) return;
+        this.diagnostics.record('reveal-result', {
+            conversationId: detail?.conversationId || this.conversationId,
+            requestId: detail?.requestId,
+            targetId: detail?.targetId,
+            targetIndex: session?.targetIndex,
+            strategy: detail?.strategy,
+            handled: detail?.handled,
+            reason: detail?.reason
+        });
+        if (session.fiberTimeout) {
+            try { clearTimeout(session.fiberTimeout); } catch {}
+            this.virtualJumpTimers.delete(session.fiberTimeout);
+            session.fiberTimeout = null;
+        }
+        if (detail?.handled) {
+            session.strategy = detail.strategy || 'virtual-list-key';
+            this.scheduleVirtualJumpTimer(() => {
+                if (!this.isCurrentVirtualJump(session) || this.completePendingVirtualJump()) return;
+                // History hydration may span several frames. Fail cleanly
+                // if the native list still cannot materialize the target.
+                this.failVirtualReveal(session);
+            }, Math.min(10000, Math.max(2400, Number(detail.timeoutMs) || 2400)));
+            return;
+        }
+        this.failVirtualReveal(session, detail?.reason || 'virtual-list-request-failed');
+    }
+
+    failVirtualReveal(session, reason = 'reveal-timeout') {
+        if (!this.isCurrentVirtualJump(session) || this.completePendingVirtualJump()) return;
+        session.failureReason = reason;
+        this.abortVirtualJump(session);
+    }
+
+    handleVirtualJumpStabilized(detail) {
+        const session = this.virtualJumpSession;
+        if (!ConversationUtils?.isMatchingJumpResult?.(session, detail) || !session?.completing) return;
+        if (session.stabilizeTimeout) {
+            try { clearTimeout(session.stabilizeTimeout); } catch {}
+            this.virtualJumpTimers.delete(session.stabilizeTimeout);
+            session.stabilizeTimeout = null;
+        }
+        this.startVirtualSmoothCompletion(session);
+    }
+
+    startVirtualSmoothCompletion(session) {
+        if (!this.isCurrentVirtualJump(session) || session.handoffStarted) return;
+        if (session.state === 'revealing') this.navigationController.markReady(session);
+        session.handoffStarted = true;
+        // The target is already mounted and smoothScrollTo re-measures its
+        // live position on every frame.  One paint-frame handoff is enough to
+        // let the bridge cancel ChatGPT's effect without adding a user-visible
+        // 300–400 ms pre-animation pause.
+        session.handoffRafId = requestAnimationFrame(() => {
+            session.handoffRafId = null;
+            if (!this.isCurrentVirtualJump(session)) return;
+            this.holdVirtualJumpOrigin(session);
+            this.finishVirtualSmoothCompletion(session);
+        });
+    }
+
+    finishVirtualSmoothCompletion(session) {
+        if (!this.isCurrentVirtualJump(session)) return;
+        const targetId = session.targetId;
         const resolved = this.resolvePendingJumpTarget({ targetId });
-        if (!resolved?.targetElement) return;
-        if (!InitialJumpUtils.shouldRunTimelineJump({
+        if (!resolved?.targetElement) {
+            session.failureReason = 'target-not-mounted';
+            return this.abortVirtualJump(session);
+        }
+        // The navigation session remains current through the animation.  This
+        // prevents timers, UI freeze state, and the page bridge from becoming
+        // independent owners after the reveal-to-animation handoff.
+        this.clearVirtualJumpPreparation(session);
+        this.smoothScrollTo(resolved.targetElement, 600, {
+            navigationSession: session,
+            targetId,
+            correctAfterAnimation: false,
+            syncTimelineCursor: true,
+            timelineTargetRatio: this.markerMap.get(targetId)?.baseN ?? this.markerMap.get(targetId)?.n ?? 0,
+            onComplete: () => {
+                if (this.virtualJumpSession !== session) return;
+                this.virtualJumpSession = null;
+                this.suppressActiveUntil = 0;
+                this.releaseTimelineUiFreeze(session);
+                this.pageAdapter.cancelReveal(session.requestId);
+            }
+        });
+    }
+
+    abortVirtualJump(session) {
+        if (!this.isCurrentVirtualJump(session)) return;
+        this.diagnostics.record('navigation-abort', {
+            conversationId: session.conversationId,
+            requestId: session.requestId,
+            targetId: session.targetId,
+            targetIndex: session.targetIndex,
+            strategy: session.strategy,
+            reason: session.failureReason || 'target-not-mounted',
+            scrollTop: this.scrollContainer?.scrollTop,
+            scrollHeight: this.scrollContainer?.scrollHeight
+        });
+        // A failed virtual request must be inert.  Guessing a proportional
+        // offset is indistinguishable from the scrollbar flash we are fixing.
+        if (this.activeTurnId === session.targetId && session.previousActiveId) {
+            this.activeTurnId = session.previousActiveId;
+            this.pendingActiveId = null;
+            this.updateActiveDotUI();
+        }
+        this.cancelVirtualJump({ outcome: 'failed', reason: session.failureReason || 'target-not-mounted' });
+        this.scheduleScrollSync();
+    }
+
+    queueOrRunTimelineJump(targetId, options = {}) {
+        const resolved = this.resolvePendingJumpTarget({ targetId });
+        if (!resolved || !this.markerMap.has(resolved.targetId)) return;
+        if (!resolved.targetElement) {
+            this.beginVirtualJump(resolved.targetId);
+            return;
+        }
+        const previousActiveId = this.activeTurnId;
+        this.cancelVirtualJump({
+            keepTimelineUiFreeze: options.keepTimelineUiFreeze === true
+        });
+        if (!options.forceTimelineJump && !InitialJumpUtils.shouldRunTimelineJump({
             targetId: resolved.targetId,
             activeTurnId: this.activeTurnId,
             initialJumpReady: this.initialJumpReady
@@ -982,61 +1421,162 @@ class TimelineManager {
             this.pendingInitialJump = null;
             return;
         }
-        this.activeTurnId = resolved.targetId;
-        this.pendingActiveId = null;
-        this.updateActiveDotUI();
+        const deferActiveUpdate = options.controlledVirtualJump === true;
+        if (!deferActiveUpdate) {
+            this.activeTurnId = resolved.targetId;
+            this.pendingActiveId = null;
+            this.updateActiveDotUI();
+        }
         if (!this.initialJumpReady) {
-            this.pendingInitialJump = { targetId };
+            this.pendingInitialJump = { targetId, previousActiveId };
             this.startInitialJumpReadinessWatch();
             return;
         }
         this.pendingInitialJump = null;
-        this.smoothScrollTo(resolved.targetElement);
+        this.smoothScrollTo(resolved.targetElement, 600, {
+            targetId: resolved.targetId,
+            previousActiveId,
+            correctAfterAnimation: options.controlledVirtualJump !== true,
+            activateTurnId: deferActiveUpdate ? resolved.targetId : '',
+            syncTimelineCursor: deferActiveUpdate,
+            timelineTargetRatio: deferActiveUpdate
+                ? (this.markerMap.get(resolved.targetId)?.baseN ?? this.markerMap.get(resolved.targetId)?.n ?? 0)
+                : null,
+            onComplete: options.onComplete
+        });
     }
 
-    smoothScrollTo(targetElement, duration = 600) {
+    jumpToTurn(targetId) {
+        const resolved = this.resolvePendingJumpTarget({ targetId });
+        if (!resolved || !this.markerMap.has(resolved.targetId)) return false;
+        this.queueOrRunTimelineJump(targetId);
+        return true;
+    }
+
+    completePendingVirtualJump() {
+        const session = this.virtualJumpSession;
+        const targetId = String(session?.targetId || this.pendingVirtualJumpId || '').trim();
+        if (!targetId) return;
+        const resolved = this.resolvePendingJumpTarget({ targetId });
+        if (!resolved?.targetElement) return false;
+        if (!session || session.completing) return true;
+        if (session.state === 'revealing') this.navigationController.markReady(session);
+        session.completing = true;
+        this.holdVirtualJumpOrigin(session);
+        this.pageAdapter.stabilizeReveal({
+            targetId,
+            requestId: session.requestId,
+            sessionId: session.requestId
+        });
+        session.stabilizeTimeout = this.scheduleVirtualJumpTimer(() => {
+            session.stabilizeTimeout = null;
+            if (this.isCurrentVirtualJump(session)) this.startVirtualSmoothCompletion(session);
+        }, 32);
+        return true;
+    }
+
+    smoothScrollTo(targetElement, duration = 600, options = {}) {
         this.cancelSmoothScroll();
         this.cancelScrollCorrection();
+        let navigationSession = options.navigationSession || null;
+        if (!navigationSession) {
+            const targetId = String(options.targetId
+                || this.pageAdapter.getTurnIdFromElement(targetElement)
+                || this.activeTurnId
+                || '').trim();
+            const targetIndex = this.markers.findIndex(marker => marker.id === targetId);
+            if (!targetId || targetIndex < 0) return false;
+            this.cancelVirtualJump({ reason: 'superseded' });
+            navigationSession = this.navigationController.start({
+                conversationId: this.conversationId,
+                targetId,
+                targetIndex,
+                previousActiveId: options.previousActiveId || this.activeTurnId,
+                originScrollTop: Number(this.scrollContainer?.scrollTop) || 0,
+                strategy: 'mounted-dom'
+            }).session;
+            this.virtualJumpSession = navigationSession;
+            this.navigationController.markReady(navigationSession);
+        } else if (navigationSession.state === 'revealing') {
+            this.navigationController.markReady(navigationSession);
+        }
+        this.lockActiveTurnForNavigation(navigationSession);
         this.lockScrollAnchoring();
-        const session = this.smoothScrollSession;
         const container = this.scrollContainer;
         const nowBase = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
         this.suppressActiveUntil = nowBase + duration + 1800;
-        const startPosition = this.scrollContainer.scrollTop;
-        const targetPosition = this.getTargetScrollTop(targetElement);
-        if (!Number.isFinite(targetPosition) || Math.abs(targetPosition - startPosition) <= 1) {
+        const timelineTrack = options.syncTimelineCursor ? this.ui.track : null;
+        const timelineStart = Number(timelineTrack?.scrollTop) || 0;
+        const timelineMax = timelineTrack
+            ? Math.max(0, this.contentHeight - (timelineTrack.clientHeight || 0))
+            : 0;
+        const timelineTarget = timelineTrack
+            ? Math.round(Math.max(0, Math.min(1, Number(options.timelineTargetRatio) || 0)) * timelineMax)
+            : 0;
+        const syncTimelineCursor = (progress) => {
+            if (!timelineTrack || this.sliderDragging) return;
+            const eased = progress < 0.5
+                ? 2 * progress * progress
+                : 1 - Math.pow(-2 * progress + 2, 2) / 2;
+            const next = progress >= 1
+                ? timelineTarget
+                : timelineStart + (timelineTarget - timelineStart) * eased;
+            if (Math.abs((timelineTrack.scrollTop || 0) - next) > 0.5) timelineTrack.scrollTop = next;
+            this.updateSlider();
+        };
+        const finish = () => {
             this.isScrolling = false;
-            this.smoothScrollRafId = null;
-            this.suppressActiveUntil = 0;
-            this.unlockScrollAnchoring();
-            this.scheduleScrollSync();
-            return;
-        }
-        let startTime = null;
-        const animation = (currentTime) => {
-            if (session !== this.smoothScrollSession || !this.scrollContainer || this.scrollContainer !== container) return;
-            this.isScrolling = true;
-            if (startTime === null) startTime = currentTime;
-            const timeElapsed = currentTime - startTime;
-            const liveTargetPosition = this.getTargetScrollTop(targetElement);
-            const effectiveTarget = Number.isFinite(liveTargetPosition) ? liveTargetPosition : targetPosition;
-            const liveDistance = effectiveTarget - startPosition;
-            const run = this.easeInOutQuad(timeElapsed, startPosition, liveDistance, duration);
-            this.scrollContainer.scrollTop = run;
-            if (timeElapsed < duration) {
-                this.smoothScrollRafId = requestAnimationFrame(animation);
-            } else {
-                const finalTargetPosition = this.getTargetScrollTop(targetElement);
-                this.scrollContainer.scrollTop = Number.isFinite(finalTargetPosition) ? finalTargetPosition : effectiveTarget;
+            if (options.correctAfterAnimation !== false) {
                 this.correctScrollPositionNow(targetElement, 6);
-                this.isScrolling = false;
-                this.smoothScrollRafId = null;
                 this.beginScrollCorrection(targetElement, {
                     reason: 'timeline-click'
                 });
+            } else {
+                this.suppressActiveUntil = 0;
+                this.unlockScrollAnchoring();
+                this.scheduleScrollSync();
             }
+            const activateTurnId = String(options.activateTurnId || '').trim();
+            if (activateTurnId) {
+                this.activeTurnId = activateTurnId;
+                this.pendingActiveId = null;
+                this.updateActiveDotUI();
+            }
+            this.holdActiveTurnAfterNavigation(navigationSession);
+            if (this.virtualJumpSession === navigationSession && !options.navigationSession) {
+                this.virtualJumpSession = null;
+            }
+            try { options.onComplete?.(navigationSession); } catch {}
         };
-        this.smoothScrollRafId = requestAnimationFrame(animation);
+        const started = this.navigationController.animate(navigationSession, {
+            duration,
+            readStart: () => Number(container?.scrollTop),
+            readTarget: () => this.scrollContainer === container ? this.getTargetScrollTop(targetElement) : NaN,
+            isValid: () => this.scrollContainer === container && targetElement?.isConnected,
+            write: (position, progress) => {
+                if (this.scrollContainer !== container) return;
+                this.isScrolling = true;
+                this.scrollContainer.scrollTop = position;
+                syncTimelineCursor(progress);
+            },
+            onComplete: finish,
+            onFailure: failedSession => {
+                this.isScrolling = false;
+                this.suppressActiveUntil = 0;
+                this.unlockScrollAnchoring();
+                this.releaseActiveNavigationLock(failedSession, false);
+                if (this.activeTurnId === failedSession?.targetId && failedSession?.previousActiveId) {
+                    this.activeTurnId = failedSession.previousActiveId;
+                    this.pendingActiveId = null;
+                    this.updateActiveDotUI();
+                }
+                if (this.virtualJumpSession === navigationSession) {
+                    this.cancelVirtualJump({ reason: 'animation-owner-invalid' });
+                }
+                this.scheduleScrollSync();
+            }
+        });
+        return started;
     }
 
     correctScrollPositionNow(targetElement, maxWrites = 6) {
@@ -1059,7 +1599,7 @@ class TimelineManager {
         this.cancelScrollCorrection();
         this.lockScrollAnchoring();
         const session = this.scrollCorrectionSession;
-        const wantedTurnId = String(options.wantedTurnId || targetElement?.closest?.('[data-turn-id]')?.dataset?.turnId || '').trim() || null;
+        const wantedTurnId = String(options.wantedTurnId || this.pageAdapter.getTurnIdFromElement(targetElement) || '').trim() || null;
         const nowBase = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
         const deadline = nowBase + Math.max(400, Number(options.durationMs) || 1800);
         let stableFrames = 0;
@@ -1119,24 +1659,62 @@ class TimelineManager {
         this.scrollCorrectionRafId = requestAnimationFrame(tick);
     }
     
-    easeInOutQuad(t, b, c, d) {
-        t /= d / 2;
-        if (t < 1) return c / 2 * t * t + b;
-        t--;
-        return -c / 2 * (t * (t - 2) - 1) + b;
-    }
-
     updateActiveDotUI() {
         this.markers.forEach(marker => {
             marker.dotElement?.classList.toggle('active', marker.id === this.activeTurnId);
         });
     }
 
+    lockActiveTurnForNavigation(session) {
+        const targetId = String(session?.targetId || '').trim();
+        if (!targetId) return;
+        if (this.activeNavigationLockTimer) {
+            try { clearTimeout(this.activeNavigationLockTimer); } catch {}
+            this.activeNavigationLockTimer = null;
+        }
+        if (this.activeChangeTimer) {
+            try { clearTimeout(this.activeChangeTimer); } catch {}
+            this.activeChangeTimer = null;
+        }
+        this.pendingActiveId = null;
+        this.activeNavigationLock = {
+            requestId: String(session?.requestId || ''),
+            targetId
+        };
+        this.activeTurnId = targetId;
+        this.updateActiveDotUI();
+    }
+
+    holdActiveTurnAfterNavigation(session, delay = 450) {
+        const lock = this.activeNavigationLock;
+        if (!lock || lock.requestId !== String(session?.requestId || '') || lock.targetId !== String(session?.targetId || '')) return;
+        if (this.activeNavigationLockTimer) {
+            try { clearTimeout(this.activeNavigationLockTimer); } catch {}
+        }
+        this.activeNavigationLockTimer = setTimeout(() => {
+            this.activeNavigationLockTimer = null;
+            this.releaseActiveNavigationLock(session);
+        }, Math.max(0, Number(delay) || 0));
+    }
+
+    releaseActiveNavigationLock(session = null, sync = true) {
+        const lock = this.activeNavigationLock;
+        if (!lock) return false;
+        if (session && (lock.requestId !== String(session.requestId || '') || lock.targetId !== String(session.targetId || ''))) return false;
+        if (this.activeNavigationLockTimer) {
+            try { clearTimeout(this.activeNavigationLockTimer); } catch {}
+            this.activeNavigationLockTimer = null;
+        }
+        this.activeNavigationLock = null;
+        if (sync) this.scheduleScrollSync();
+        return true;
+    }
+
     debounce(func, delay) {
         let timeout;
         return (...args) => {
             clearTimeout(timeout);
-            timeout = setTimeout(() => func.apply(this, args), delay);
+            timeout = setTimeout(() => { if (!this.destroyed) func.apply(this, args); }, delay);
         };
     }
 
@@ -1160,38 +1738,14 @@ class TimelineManager {
         }
     }
 
-    // Trigger the MAIN-world bridge script (fiber-bridge-chatgpt.js) to read React
-    // fiber data for virtualized elements. Data flows back via CustomEvent.detail
-    // into summaryCache — zero DOM modifications, zero traces on the page.
-    extractFiberTexts() {
-        try {
-            let received = false;
-            const handler = (e) => {
-                received = true;
-                const data = e.detail;
-                if (!data || typeof data !== 'object') return;
-                for (const id of Object.keys(data)) {
-                    const text = this.normalizeText(data[id] || '');
-                    if (text) this.summaryCache.set(id, text);
-                }
-            };
-            document.addEventListener('timeline-fiber-result', handler, { once: true });
-            document.dispatchEvent(new CustomEvent('timeline-extract-fiber'));
-            // DOM events are synchronous — if bridge responded, handler already ran.
-            // If not (bridge not loaded yet), clean up the orphaned listener.
-            if (!received) {
-                document.removeEventListener('timeline-fiber-result', handler);
-            }
-        } catch {}
-    }
-
-    // Two-tier summary resolution: DOM text → summaryCache (populated by fiber bridge)
+    // Two-tier summary resolution: DOM text → summaryCache (populated by the conversation index)
     resolveSummary(el) {
-        const id = el.dataset.turnId;
+        const id = this.pageAdapter.getTurnIdFromElement(el);
         // Priority 1: DOM text (most reliable when element is not virtualized)
-        const domText = this.normalizeText(el.textContent || '');
+        const textRoot = this.pageAdapter.getUserTextRoot(el) || el;
+        const domText = this.normalizeText(textRoot.textContent || '');
         if (domText) { this.summaryCache.set(id, domText); return domText; }
-        // Priority 2: cached value (filled by fiber bridge or previous DOM reads)
+        // Priority 2: cached value (filled by the conversation index or previous DOM reads)
         return this.summaryCache.get(id) || '';
     }
 
@@ -1247,7 +1801,9 @@ class TimelineManager {
         try { if (this.tooltipHideTimer) { clearTimeout(this.tooltipHideTimer); this.tooltipHideTimer = null; } } catch {}
         // T0: compute + write geometry while hidden
         const tip = this.ui.tooltip;
-        tip.classList.remove('visible');
+        const alreadyVisibleForDot = tip.classList.contains('visible') && this.currentTooltipDot === dot;
+        if (!alreadyVisibleForDot) tip.classList.remove('visible');
+        this.currentTooltipDot = dot;
         let fullText = (dot.getAttribute('aria-label') || '').trim();
         try {
             const id = dot.dataset.targetTurnId;
@@ -1260,6 +1816,7 @@ class TimelineManager {
         tip.textContent = layout.text;
         this.placeTooltipAt(dot, p.placement, p.width, layout.height);
         tip.setAttribute('aria-hidden', 'false');
+        if (alreadyVisibleForDot) return;
         // T1: next frame add visible for non-geometric animation only
         if (this.showRafId !== null) {
             try { cancelAnimationFrame(this.showRafId); } catch {}
@@ -1274,8 +1831,16 @@ class TimelineManager {
     hideTooltip(immediate = false) {
         if (!this.ui.tooltip) return;
         const doHide = () => {
+            const dot = this.currentTooltipDot;
+            try {
+                if (!immediate && dot && (dot.matches(':hover') || document.activeElement === dot || dot.contains(document.activeElement))) {
+                    this.tooltipHideTimer = null;
+                    return;
+                }
+            } catch {}
             this.ui.tooltip.classList.remove('visible');
             this.ui.tooltip.setAttribute('aria-hidden', 'true');
+            this.currentTooltipDot = null;
             this.tooltipHideTimer = null;
         };
         if (immediate) return doHide();
@@ -1355,6 +1920,7 @@ class TimelineManager {
 
     // --- Long-canvas geometry and virtualization (Linked mode) ---
     updateTimelineGeometry() {
+        if (this.isTimelineUiFrozen()) return;
         if (!this.ui.timelineBar || !this.ui.trackContent) return;
         const H = this.ui.timelineBar.clientHeight || 0;
         const pad = this.getTrackPadding();
@@ -1423,6 +1989,7 @@ class TimelineManager {
     }
 
     syncTimelineTrackToMain() {
+        if (this.isTimelineUiFrozen()) return;
         if (this.sliderDragging) return; // do not override when user drags slider
         if (!this.ui.track || !this.scrollContainer || !this.contentHeight) return;
         const scrollTop = this.scrollContainer.scrollTop;
@@ -1442,6 +2009,7 @@ class TimelineManager {
     }
 
     updateVirtualRangeAndRender() {
+        if (this.isTimelineUiFrozen()) return;
         const localVersion = this.markersVersion;
         if (!this.ui.track || !this.ui.trackContent || this.markers.length === 0) return;
         const st = this.ui.track.scrollTop || 0;
@@ -1693,6 +2261,7 @@ class TimelineManager {
         if (this.scrollRafId !== null) return;
         this.scrollRafId = requestAnimationFrame(() => {
             this.scrollRafId = null;
+            if (this.isTimelineUiFrozen()) return;
             // Sync long-canvas scroll and virtualized dots before computing active
             this.syncTimelineTrackToMain();
             this.updateVirtualRangeAndRender();
@@ -1703,6 +2272,7 @@ class TimelineManager {
 
     computeActiveByScroll() {
         if (!this.scrollContainer || this.markers.length === 0) return;
+        if (this.activeNavigationLock) return;
         const nowCheck = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
         if (nowCheck < (this.suppressActiveUntil || 0)) return;
         const scrollTop = this.scrollContainer.scrollTop;
@@ -1723,6 +2293,10 @@ class TimelineManager {
                     const delay = Math.max(this.minActiveChangeInterval - since, 0);
                     this.activeChangeTimer = setTimeout(() => {
                         this.activeChangeTimer = null;
+                        if (this.activeNavigationLock) {
+                            this.pendingActiveId = null;
+                            return;
+                        }
                         if (this.pendingActiveId && this.pendingActiveId !== this.activeTurnId) {
                             this.activeTurnId = this.pendingActiveId;
                             this.updateActiveDotUI();
@@ -1739,27 +2313,47 @@ class TimelineManager {
         }
     }
 
-    waitForElement(selector) {
+    waitForMountedTurn() {
         return new Promise((resolve) => {
-            const element = document.querySelector(selector);
+            if (this.destroyed) return resolve(null);
+            // React can retain the old view indefinitely. The adapter excludes
+            // those nodes; a fresh turn can start without waiting for unmount.
+            const findCurrentTurn = () => this.pageAdapter.getFirstMountedTurn(document);
+            const element = findCurrentTurn();
             if (element) return resolve(element);
+            const finish = el => {
+                observer.disconnect();
+                this.cancelMountedTurnWait = null;
+                resolve(el);
+            };
             const observer = new MutationObserver(() => {
-                const el = document.querySelector(selector);
-                if (el) {
-                    try { observer.disconnect(); } catch {}
-                    resolve(el);
-                }
+                if (this.destroyed || this.conversationId !== this.extractConversationIdFromPath(location.pathname)) return finish(null);
+                const el = findCurrentTurn();
+                if (el) finish(el);
             });
+            this.cancelMountedTurnWait = () => finish(null);
             try { observer.observe(document.body, { childList: true, subtree: true }); } catch {}
-            // Guard against long-lived observers on wrong pages
-            setTimeout(() => { try { observer.disconnect(); } catch {} resolve(null); }, 5000);
+            // The first message may take more than five seconds to commit.
+            // destroy() cancels this wait when the route or toggle changes.
         });
     }
 
     destroy() {
+        this.destroyed = true;
+        this.cancelMountedTurnWait?.();
+        if (this.zeroTurnsTimer) clearTimeout(this.zeroTurnsTimer);
+        try { this.themeObserver?.disconnect(); } catch {}
         try { this.mutationObserver?.disconnect(); } catch {}
         try { this.resizeObserver?.disconnect(); } catch {}
         try { this.intersectionObserver?.disconnect(); } catch {}
+        this.pageAdapter.destroy();
+        if (this.onManualVirtualScrollIntent) {
+            try { document.removeEventListener('wheel', this.onManualVirtualScrollIntent, true); } catch {}
+            try { document.removeEventListener('touchstart', this.onManualVirtualScrollIntent, true); } catch {}
+            try { document.removeEventListener('keydown', this.onManualVirtualScrollIntent, true); } catch {}
+            this.onManualVirtualScrollIntent = null;
+        }
+        this.cancelVirtualJump();
         this.visibleUserTurns.clear();
         if (this.ui.timelineBar && this.onTimelineBarClick) {
             try { this.ui.timelineBar.removeEventListener('click', this.onTimelineBarClick); } catch {}
@@ -1821,6 +2415,8 @@ class TimelineManager {
         this.ui.sliderHandle = null;
         this.ui = { timelineBar: null, tooltip: null };
         this.markers = [];
+        this.completeConversationTurns = [];
+        this.pendingVirtualJumpId = null;
         this.summaryCache.clear();
         this.activeTurnId = null;
         this.scrollContainer = null;
@@ -1838,6 +2434,7 @@ class TimelineManager {
             try { clearTimeout(this.activeChangeTimer); } catch {}
             this.activeChangeTimer = null;
         }
+        this.releaseActiveNavigationLock(null, false);
         if (this.tooltipHideTimer) {
             try { clearTimeout(this.tooltipHideTimer); } catch {}
             this.tooltipHideTimer = null;
@@ -1849,14 +2446,7 @@ class TimelineManager {
 
     // --- Star/Highlight helpers ---
     extractConversationIdFromPath(pathname = location.pathname) {
-        try {
-            const segs = String(pathname || '').split('/').filter(Boolean);
-            const i = segs.indexOf('c');
-            if (i === -1) return null;
-            const slug = segs[i + 1];
-            if (slug && /^[A-Za-z0-9_-]+$/.test(slug)) return slug;
-            return null;
-        } catch { return null; }
+        return PageAdapterApi.conversationIdFromPath(pathname);
     }
 
     loadStars() {
@@ -1908,6 +2498,7 @@ class TimelineManager {
 
 // --- Entry Point and SPA Navigation Handler ---
 let timelineManagerInstance = null;
+let retiredTurns = new Set();
 let currentUrl = location.href;
 let initTimerId = null;            // cancellable delayed init
 let pageObserver = null;           // page-level MutationObserver (managed)
@@ -1918,13 +2509,7 @@ let providerEnabled = true;        // per-provider on/off (chatgpt)
 
 // Accept both /c/<id> and nested routes like /g/.../c/<id>
 function isConversationRoute(pathname = location.pathname) {
-  // Split path into segments and ensure there's an independent "c" segment
-  const segs = pathname.split('/').filter(Boolean);
-  const i = segs.indexOf('c');
-  if (i === -1) return false;           // no "c" segment → not a conversation route
-  const slug = segs[i + 1];             // the segment right after "c" must exist
-  // Lightweight validity check: allow letters/digits/_/-
-  return typeof slug === 'string' && slug.length > 0 && /^[A-Za-z0-9_-]+$/.test(slug);
+  return !!PageAdapterApi.conversationIdFromPath(pathname);
 }
 
 function attachRouteListenersOnce() {
@@ -1932,6 +2517,7 @@ function attachRouteListenersOnce() {
     routeListenersAttached = true;
     try { window.addEventListener('popstate', handleUrlChange); } catch {}
     try { window.addEventListener('hashchange', handleUrlChange); } catch {}
+    try { document.addEventListener('timeline-route-changed', handleUrlChange); } catch {}
     // Lightweight polling fallback for pushState-driven SPA changes
     try {
         routeCheckIntervalId = setInterval(() => {
@@ -1945,6 +2531,7 @@ function detachRouteListeners() {
     routeListenersAttached = false;
     try { window.removeEventListener('popstate', handleUrlChange); } catch {}
     try { window.removeEventListener('hashchange', handleUrlChange); } catch {}
+    try { document.removeEventListener('timeline-route-changed', handleUrlChange); } catch {}
     try { if (routeCheckIntervalId) { clearInterval(routeCheckIntervalId); routeCheckIntervalId = null; } } catch {}
 }
 
@@ -1953,22 +2540,78 @@ function cleanupGlobalObservers() {
     pageObserver = null;
 }
 
+function clearTimelineApi() {
+    try { delete globalThis.ChatGPTTimelineAPI; } catch { try { globalThis.ChatGPTTimelineAPI = null; } catch {} }
+}
+
+function exposeTimelineApi(instance) {
+    try {
+        globalThis.ChatGPTTimelineAPI = {
+            jumpToTurn: turnId => {
+                try { return !!instance?.jumpToTurn?.(turnId); } catch { return false; }
+            },
+            getDiagnostics: () => {
+                try { return instance?.diagnostics?.list?.() || []; } catch { return []; }
+            },
+            getState: () => {
+                try {
+                    const navigation = instance?.navigationController?.getCurrent?.();
+                    return {
+                        conversationId: String(instance?.conversationId || ''),
+                        markerCount: Array.isArray(instance?.markers) ? instance.markers.length : 0,
+                        mountedCount: instance?.pageAdapter?.getMountedUserTurns?.(instance?.conversationContainer)?.length || 0,
+                        activeTurnId: String(instance?.activeTurnId || ''),
+                        navigationState: String(navigation?.state || 'idle'),
+                        navigationTargetId: String(navigation?.targetId || '')
+                    };
+                } catch {
+                    return {
+                        conversationId: '',
+                        markerCount: 0,
+                        mountedCount: 0,
+                        activeTurnId: '',
+                        navigationState: 'unavailable',
+                        navigationTargetId: ''
+                    };
+                }
+            }
+        };
+    } catch {}
+}
+
 function initializeTimeline() {
     if (timelineManagerInstance) {
         try { timelineManagerInstance.destroy(); } catch {}
         timelineManagerInstance = null;
+        clearTimelineApi();
     }
     // Remove any leftover UI before creating a new instance
     try { document.querySelector('.chatgpt-timeline-bar')?.remove(); } catch {}
     try { document.querySelector('.timeline-left-slider')?.remove(); } catch {}
     try { document.getElementById('chatgpt-timeline-tooltip')?.remove(); } catch {}
-    timelineManagerInstance = new TimelineManager();
+    timelineManagerInstance = new TimelineManager(retiredTurns);
+    exposeTimelineApi(timelineManagerInstance);
     timelineManagerInstance.init().catch(err => console.error("Timeline initialization failed:", err));
  }
 
 function handleUrlChange() {
     if (location.href === currentUrl) return;
     currentUrl = location.href;
+
+    // Tear down the previous conversation before the new DOM or index arrives.
+    const nextId = PageAdapterApi.conversationIdFromPath(location.pathname);
+    if (timelineManagerInstance && timelineManagerInstance.conversationId !== nextId) {
+        // Retire only DOM nodes owned by the old markers. The new first turn
+        // can already be mounted before its final URL is assigned; reading all
+        // mounted turns here would accidentally blacklist that new message.
+        // Local turn keys may also be reused by a different conversation.
+        retiredTurns = new Set([...retiredTurns,
+            ...timelineManagerInstance.markers.map(marker => marker.element)]
+            .filter(turn => turn?.isConnected));
+        timelineManagerInstance.destroy();
+        timelineManagerInstance = null;
+        clearTimelineApi();
+    }
 
     // Cancel any pending init from previous route
     try { if (initTimerId) { clearTimeout(initTimerId); initTimerId = null; } } catch {}
@@ -1983,17 +2626,18 @@ function handleUrlChange() {
         if (timelineManagerInstance) {
             try { timelineManagerInstance.destroy(); } catch {}
             timelineManagerInstance = null;
+            clearTimelineApi();
         }
         try { document.querySelector('.chatgpt-timeline-bar')?.remove(); } catch {}
         try { document.querySelector('.timeline-left-slider')?.remove(); } catch {}
         try { document.getElementById('chatgpt-timeline-tooltip')?.remove(); } catch {}
-        cleanupGlobalObservers();
+        // Keep observing the blank New chat page for the next SPA transition.
     }
 }
 
 const initialObserver = new MutationObserver(() => {
-    if (document.querySelector('[data-turn-id]')) {
-        if (isConversationRoute() && (timelineActive && providerEnabled)) { initializeTimeline(); }
+    if (PageAdapterApi.hasMountedTurns(document)) {
+        if (!timelineManagerInstance && isConversationRoute() && (timelineActive && providerEnabled)) { initializeTimeline(); }
         try { initialObserver.disconnect(); } catch {}
         // Create a single managed pageObserver
         pageObserver = new MutationObserver(handleUrlChange);
@@ -2002,6 +2646,9 @@ const initialObserver = new MutationObserver(() => {
     }
 });
 try { initialObserver.observe(document.body, { childList: true, subtree: true }); } catch {}
+// A loaded or cached page need not mutate again after content-script injection.
+attachRouteListenersOnce();
+if (isConversationRoute() && PageAdapterApi.hasMountedTurns(document)) initializeTimeline();
 
 // Read initial toggles (new keys only) and react to changes
 try {
@@ -2015,12 +2662,12 @@ try {
 
       const enabled = timelineActive && providerEnabled;
       if (!enabled) {
-        if (timelineManagerInstance) { try { timelineManagerInstance.destroy(); } catch {} timelineManagerInstance = null; }
+        if (timelineManagerInstance) { try { timelineManagerInstance.destroy(); } catch {} timelineManagerInstance = null; clearTimelineApi(); }
         try { document.querySelector('.chatgpt-timeline-bar')?.remove(); } catch {}
         try { document.querySelector('.timeline-left-slider')?.remove(); } catch {}
         try { document.getElementById('chatgpt-timeline-tooltip')?.remove(); } catch {}
       } else {
-        if (isConversationRoute() && document.querySelector('[data-turn-id]')) {
+        if (isConversationRoute() && PageAdapterApi.hasMountedTurns(document)) {
           initializeTimeline();
         }
       }
@@ -2042,12 +2689,12 @@ try {
       if (!changed) return;
       const enabled = timelineActive && providerEnabled;
       if (!enabled) {
-        if (timelineManagerInstance) { try { timelineManagerInstance.destroy(); } catch {} timelineManagerInstance = null; }
+        if (timelineManagerInstance) { try { timelineManagerInstance.destroy(); } catch {} timelineManagerInstance = null; clearTimelineApi(); }
         try { document.querySelector('.chatgpt-timeline-bar')?.remove(); } catch {}
         try { document.querySelector('.timeline-left-slider')?.remove(); } catch {}
         try { document.getElementById('chatgpt-timeline-tooltip')?.remove(); } catch {}
       } else {
-        if (isConversationRoute() && document.querySelector('[data-turn-id]')) {
+        if (isConversationRoute() && PageAdapterApi.hasMountedTurns(document)) {
           initializeTimeline();
         }
       }

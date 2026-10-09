@@ -1,2 +1,9 @@
-tests/
+# Keep maintained tests visible to git. This obsolete local-only test targets a
+# removed experimental module and is intentionally excluded from the suite.
+tests/chatgpt-performance-utils.test.js
 .claude/
+node_modules/
+playwright-report/
+test-results/
+*.crx
+*.pem

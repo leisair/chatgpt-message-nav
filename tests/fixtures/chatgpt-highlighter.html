@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>ChatGPT highlighter fixture</title>
+  <style>
+    body { margin: 40px; font: 16px/1.6 sans-serif; }
+    article { width: 640px; }
+    #outside { margin-top: 160px; }
+  </style>
+</head>
+<body>
+  <article data-chatgpt-search-unit-key="fixture:assistant-1:assistant" data-chatgpt-search-message-ids="assistant-1">
+    <h4 data-conversation-role="assistant">Assistant</h4>
+    <div>
+      <div class="markdown" data-markdown-text-style><p>Alpha useful sentence omega.</p></div>
+    </div>
+  </article>
+  <article data-chatgpt-search-unit-key="fixture:assistant-markdown:assistant" data-chatgpt-search-message-ids="assistant-markdown">
+    <h4 data-conversation-role="assistant">Assistant</h4>
+    <div>
+      <div class="markdown" data-markdown-text-style><p>这在安全团队那边是<strong>加分项</strong>，不是减分项。</p></div>
+    </div>
+  </article>
+  <button id="outside" type="button">Outside target</button>
+</body>
+</html>

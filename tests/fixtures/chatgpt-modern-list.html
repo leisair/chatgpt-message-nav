@@ -1,0 +1,79 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Modern ChatGPT fixture</title>
+<style>
+  html,body{margin:0;height:100%} #scroll-root{height:600px;overflow-y:auto;display:flex;flex-direction:column-reverse;position:relative}
+  #conversation{height:4200px;flex-shrink:0;position:relative;width:100%}
+  [data-turn-key]{position:absolute;left:80px;width:640px;min-height:120px}
+  [data-user-message-bubble]{padding:18px} [data-markdown-text-style]{min-height:50px}
+</style></head><body>
+<div id="scroll-root"><main id="conversation" data-thread-user-message-navigation-content></main></div>
+<script>
+(() => {
+  const tops = {u1:160,u2:920,u3:1760,u4:2780,u5:3620};
+  const allEntries = Object.keys(tops).map(id => ({turnKey:id,turn:{items:[{type:'user-message',messageId:id,message:`Question ${id.slice(1)}`},{type:'assistant-message',messageId:`a${id.slice(1)}`,content:'Answer'}]}}));
+  const entries = allEntries.slice(-2);
+  let pending = null;
+  let failNext = false;
+  const api = {
+    getEntryGeometry(id) { return {top:tops[id]}; },
+    scrollToKey(id, getTargetElement, options={}) {
+      window.fixture.calls++;
+      if (failNext) { failNext=false; throw new Error('fixture-reveal-failure'); }
+      return new Promise(resolve => {
+        const abort = () => {
+          if (pending?.id===id) pending=null;
+          window.fixture.aborts++;
+          resolve();
+        };
+        const timer = setTimeout(() => {
+          if (options.signal?.aborted) return;
+          mount([id,'u4','u5']);
+          const target = getTargetElement?.(document.querySelector(`[data-turn-key="${id}"]`));
+          // Native navigation would snap here if given a scroll anchor.
+          if (target) { target.scrollIntoView(); window.fixture.nativeScrolls++; resolve(); }
+        },48);
+        pending={id,timer};
+        options.signal?.addEventListener('abort',()=>{clearTimeout(timer);abort();},{once:true});
+      });
+    }
+  };
+  const search = {
+    domain:'conversation',contextId:'chatgpt:modern-fixture',ensureVisible(){},
+    async search(query, options={}) {
+      window.fixture.historyReads++;
+      if (query !== '') throw new Error('history-only search must use an empty query');
+      await new Promise(resolve=>setTimeout(resolve,80));
+      options.signal?.throwIfAborted();
+      // Fetch completion can precede React's committed entry update.
+      setTimeout(()=>{
+        if (options.signal?.aborted) return;
+        const known=new Set(entries.map(entry=>entry.turnKey));
+        entries.unshift(...allEntries.filter(entry=>!known.has(entry.turnKey)));
+      },32);
+      return [];
+    }
+  };
+  const searchFiber={memoizedProps:{conversationId:'modern-fixture'},updateQueue:{memoCache:{data:[[search]]}},return:null};
+  const listFiber = {memoizedProps:{conversationId:'modern-fixture',entries},memoizedState:{memoizedState:[api,[]],next:null},return:searchFiber};
+  const reactRoot={child:searchFiber,stateNode:{}};
+  reactRoot.stateNode.current=reactRoot;
+  searchFiber.return=reactRoot;
+  searchFiber.child=listFiber;
+  // Mounted DOM handles can retain an older fiber after history updates.
+  const inactiveList={...listFiber,memoizedProps:{conversationId:'modern-fixture',entries:entries.slice()},return:reactRoot};
+  function mount(ids) {
+    const root=document.getElementById('conversation');
+    root.replaceChildren();
+    for(const id of [...new Set(ids)]) {
+      const turn=document.createElement('div');turn.dataset.turnKey=id;turn.style.top=`${tops[id]}px`;
+      const bubble=document.createElement('div');bubble.dataset.userMessageBubble='true';bubble.textContent=`Question ${id.slice(1)}`;turn.appendChild(bubble);
+      const answer=document.createElement('div');answer.dataset.chatgptSearchUnitKey=`fixture:${id}:assistant`;answer.dataset.chatgptSearchMessageIds=`a${id.slice(1)}`;
+      const heading=document.createElement('h4');heading.dataset.conversationRole='assistant';heading.textContent='Assistant';answer.appendChild(heading);
+      const text=document.createElement('div');text.dataset.markdownTextStyle='';text.textContent='Answer text must not become the user summary';answer.appendChild(text);turn.appendChild(answer);
+      turn.__reactFiber$fixture={return:inactiveList};root.appendChild(turn);
+    }
+  }
+  window.fixture={calls:0,aborts:0,historyReads:0,nativeScrolls:0,mount,entries,listFiber,failNextReveal(){failNext=true},pending:()=>pending?.id||null};
+  mount(['u4','u5']);
+})();
+</script></body></html>

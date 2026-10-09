@@ -110,7 +110,9 @@
     const targetId = String(input.targetId || '').trim();
     const activeTurnId = String(input.activeTurnId || '').trim();
     if (!targetId) return false;
-    if (activeTurnId && targetId === activeTurnId) return false;
+    // The active marker identifies a message interval, not exact alignment.
+    // Once ready, clicking it must also return to the message's focus line.
+    if (!input.initialJumpReady && activeTurnId && targetId === activeTurnId) return false;
     return true;
   }
 
@@ -121,7 +123,8 @@
     const numericPositions = positions.map(position => Number(position));
     const previousRatios = previous.map(ratio => Number(ratio));
     const hasPrevious = previousRatios.length === positions.length && previousRatios.every(ratio => Number.isFinite(ratio));
-    const fallback = () => hasPrevious ? previous.slice() : positions.map(() => 0);
+    const fallback = () => hasPrevious ? previous.slice()
+      : positions.map((_, index) => positions.length <= 1 ? 0 : index / (positions.length - 1));
     if (numericPositions.some(position => !Number.isFinite(position))) {
       return fallback();
     }
