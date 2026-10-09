@@ -63,11 +63,11 @@ function completePayload(conversationId, currentNode, ids = ['u1', 'u2']) {
 
 function makeHarness(initialConversationId = 'A', options = {}) {
   const origin = 'https://chatgpt.example';
-  let pathname = `/c/${initialConversationId}`;
+  let currentUrl = `${origin}/c/${initialConversationId}`;
   const location = {
     origin,
-    get pathname() { return pathname; },
-    get href() { return `${origin}${pathname}`; }
+    get pathname() { return new URL(currentUrl).pathname; },
+    get href() { return currentUrl; }
   };
   const documentListeners = new Map();
   const windowListeners = new Map();
@@ -110,7 +110,7 @@ function makeHarness(initialConversationId = 'A', options = {}) {
   };
 
   function setPath(url) {
-    pathname = new URL(url, location.href).pathname;
+    currentUrl = new URL(url, location.href).href;
   }
 
   const history = {
@@ -249,6 +249,62 @@ test('route changes retain only the active conversation index and reindex revisi
   assert.equal(harness.calls.full.length, priorRevisitCount + 1, 'revisiting an evicted conversation performs a fresh full read');
 });
 
+test('same-conversation history state updates preserve complete cache and notify the content script', async () => {
+  const harness = makeHarness('A', {
+    pageHandler: () => Promise.resolve(makeResponse(completePayload('A', 'node-1', ['u1', 'u2'])))
+  });
+  await harness.requestPaged('A');
+  await waitFor(() => harness.state.cachedIndexes.get('A')?.complete, 'complete paged response should be cached');
+
+  const completeIndex = harness.state.cachedIndexes.get('A');
+  const generation = harness.state.routeGeneration;
+  const routeEventsBefore = harness.emitted.filter(event => event.type === 'timeline-route-changed').length;
+  harness.replaceState(undefined);
+  harness.replaceState('/c/A?state=updated#section');
+  harness.pushState('/g/g-p-project/c/A?view=project#turn');
+  harness.popState('/c/A?back=1#same-conversation');
+
+  assert.equal(harness.state.routeGeneration, generation, 'same-conversation routes do not advance the lifecycle generation');
+  assert.equal(harness.state.cachedIndexes.get('A'), completeIndex, 'state-only, query, hash, nested-route, and popstate updates preserve the complete index');
+  assert.equal(harness.state.cachedIndexes.size, 1);
+  assert.equal(harness.emitted.filter(event => event.type === 'timeline-route-changed').length, routeEventsBefore + 4,
+    'history notifications remain available even when the conversation id is unchanged');
+});
+
+test('same-conversation replaceState preserves pending full reads and reveal scroll ownership', async () => {
+  const fullPending = deferred();
+  const harness = makeHarness('A', {
+    pageHandler: () => Promise.resolve(makeResponse(pagedPayload('A', 'node-1', ['u1']))),
+    fullHandler: () => fullPending.promise
+  });
+  await harness.requestPaged('A');
+  await waitFor(() => harness.state.fullIndexRequests.size === 1, 'paged response should start a full read');
+  const fullRequest = harness.state.fullIndexRequests.get('A');
+  const revealController = new AbortController();
+  harness.state.modernReveals.set('reveal-A', { controller: revealController, targetId: 'u1' });
+  harness.dispatchDocument('timeline-block-scroll-turn', {
+    conversationId: 'A', requestId: 'scroll-A', targetId: 'u1'
+  });
+  const generation = harness.state.routeGeneration;
+  const routeEventsBefore = harness.emitted.filter(event => event.type === 'timeline-route-changed').length;
+
+  harness.replaceState(undefined);
+  harness.replaceState('/c/A?query=changed#fragment');
+
+  assert.equal(harness.state.routeGeneration, generation);
+  assert.equal(harness.state.fullIndexRequests.get('A'), fullRequest, 'same-conversation state updates keep the pending request identity');
+  assert.equal(fullRequest.controller.signal.aborted, false);
+  assert.equal(revealController.signal.aborted, false);
+  assert.equal(harness.state.modernReveals.size, 1);
+  assert.equal(harness.state.nativeScrollBlocks.size, 1);
+  assert.notEqual(harness.ElementClass.prototype.scrollIntoView, harness.originalElementMethods.scrollIntoView);
+  assert.equal(harness.emitted.filter(event => event.type === 'timeline-route-changed').length, routeEventsBefore + 2);
+
+  fullPending.resolve(makeResponse(completePayload('A', 'node-1', ['u1', 'u2'])));
+  await waitFor(() => harness.state.cachedIndexes.get('A')?.complete && harness.state.fullIndexRequests.size === 0,
+    'the preserved full request should still complete');
+});
+
 test('complete same-branch indexes dedupe repeated pages while a branch change reads fresh data', async () => {
   const fullResponses = [];
   const harness = makeHarness('A', {
@@ -351,6 +407,79 @@ test('route generation ignores late paged and full responses across A-to-B-to-A'
   nextFullPending.resolve(makeResponse(completePayload('A', 'node-current', ['u-current', 'u-current-2'])));
   await waitFor(() => harness.state.cachedIndexes.get('A')?.complete && harness.state.fullIndexRequests.size === 0, 'current-generation full response should be accepted');
   assert.equal(JSON.stringify(harness.state.cachedIndexes.get('A').turns.map(turn => turn.id)), JSON.stringify(['u-current', 'u-current-2']));
+});
+
+test('older page clones cannot overwrite a newer branch response on the same route', async () => {
+  const oldClone = deferred();
+  const newClone = deferred();
+  const fullPending = deferred();
+  const pageResponses = [];
+  let pageAttempt = 0;
+  const harness = makeHarness('A', {
+    pageHandler: () => {
+      const clone = pageAttempt++ === 0 ? oldClone : newClone;
+      const response = makeResponse(null, { cloneJson: () => clone.promise });
+      pageResponses.push(response);
+      return Promise.resolve(response);
+    },
+    fullHandler: () => fullPending.promise
+  });
+
+  await harness.requestPaged('A');
+  await waitFor(() => pageResponses[0]?.cloneCount === 1, 'older branch response clone should be pending');
+  await harness.requestPaged('A');
+  await waitFor(() => pageResponses[1]?.cloneCount === 1, 'newer branch response clone should be pending');
+  newClone.resolve(pagedPayload('A', 'node-2', ['u-node-2']));
+  await waitFor(() => harness.state.cachedIndexes.get('A')?.currentNode === 'node-2'
+    && harness.calls.full.length === 1 && harness.state.fullIndexRequests.size === 1,
+  'newer branch response should be accepted and start its full read');
+
+  oldClone.resolve(pagedPayload('A', 'node-1', ['u-node-1']));
+  await flush();
+  assert.equal(harness.state.cachedIndexes.get('A').currentNode, 'node-2', 'older clone cannot roll the index back to its branch');
+  assert.equal(harness.state.cachedIndexes.get('A').turns[0].id, 'u-node-2');
+  assert.equal(harness.calls.full.length, 1, 'the rejected old clone cannot restart a full read for its branch');
+  assert.equal(harness.state.fullIndexRequests.get('A').currentNode, 'node-2');
+
+  fullPending.resolve(makeResponse(completePayload('A', 'node-2', ['u-node-2', 'u-shared'])));
+  await waitFor(() => harness.state.cachedIndexes.get('A')?.complete && harness.state.fullIndexRequests.size === 0,
+    'the current branch read should complete');
+});
+
+test('newer same-branch pages dedupe an active full read without dropping its completion', async () => {
+  const firstClone = deferred();
+  const secondClone = deferred();
+  const fullPending = deferred();
+  const pageResponses = [];
+  let pageAttempt = 0;
+  const harness = makeHarness('A', {
+    pageHandler: () => {
+      const clone = pageAttempt++ === 0 ? firstClone : secondClone;
+      const response = makeResponse(null, { cloneJson: () => clone.promise });
+      pageResponses.push(response);
+      return Promise.resolve(response);
+    },
+    fullHandler: () => fullPending.promise
+  });
+
+  await harness.requestPaged('A');
+  await waitFor(() => pageResponses[0]?.cloneCount === 1);
+  firstClone.resolve(pagedPayload('A', 'node-1', ['u1']));
+  await waitFor(() => harness.state.fullIndexRequests.size === 1, 'first page should start one full read');
+  const fullRequest = harness.state.fullIndexRequests.get('A');
+
+  await harness.requestPaged('A');
+  await waitFor(() => pageResponses[1]?.cloneCount === 1);
+  secondClone.resolve(pagedPayload('A', 'node-1', ['u2']));
+  await waitFor(() => harness.state.cachedIndexes.get('A')?.turns[0]?.id === 'u2', 'newer same-branch page should be accepted');
+  assert.equal(harness.calls.full.length, 1, 'same-currentNode request is deduped while the full read is pending');
+  assert.equal(harness.state.fullIndexRequests.get('A'), fullRequest);
+  assert.equal(fullRequest.controller.signal.aborted, false);
+
+  fullPending.resolve(makeResponse(completePayload('A', 'node-1', ['u1', 'u2', 'u3'])));
+  await waitFor(() => harness.state.cachedIndexes.get('A')?.complete && harness.state.fullIndexRequests.size === 0,
+    'same-currentNode full read remains eligible after a newer page response');
+  assert.equal(harness.state.cachedIndexes.get('A').turns.length, 3);
 });
 
 test('route transitions abort reveals and restore native scrolling', () => {

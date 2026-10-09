@@ -11,6 +11,8 @@
   const modernReveals = new Map();
   let activeConversationId = currentConversationId();
   let routeGeneration = 0;
+  let conversationFetchOrder = 0;
+  let acceptedConversationFetchOrder = 0;
   const TURN_SELECTOR = '[data-turn-key]';
   const nativeScrollBlocks = new Map();
   let originalScrollIntoView = null;
@@ -47,12 +49,17 @@
   }
 
   function handleRouteChange() {
-    routeGeneration += 1;
-    activeConversationId = currentConversationId();
-    for (const request of fullIndexRequests.values()) request.controller.abort();
-    fullIndexRequests.clear();
-    cachedIndexes.clear();
-    releaseNativeScrollBlock();
+    const nextConversationId = currentConversationId();
+    if (nextConversationId !== activeConversationId) {
+      routeGeneration += 1;
+      activeConversationId = nextConversationId;
+      conversationFetchOrder = 0;
+      acceptedConversationFetchOrder = 0;
+      for (const request of fullIndexRequests.values()) request.controller.abort();
+      fullIndexRequests.clear();
+      cachedIndexes.clear();
+      releaseNativeScrollBlock();
+    }
     try { document.dispatchEvent(new CustomEvent('timeline-route-changed')); } catch {}
   }
 
@@ -122,13 +129,16 @@
   function captureConversationResponse(input, response, init, context) {
     const requestId = conversationIdFromUrl(input instanceof Request ? input.url : input);
     if (!requestId || requestId !== context?.conversationId || !isCurrentRoute(context)
+      || !Number.isSafeInteger(context.fetchOrder)
+      || context.fetchOrder <= acceptedConversationFetchOrder
       || !response?.ok || !ConversationUtils) return;
     response.clone().json().then(payload => {
-      if (!isCurrentRoute(context)) return;
+      if (!isCurrentRoute(context) || context.fetchOrder <= acceptedConversationFetchOrder) return;
       const turns = ConversationUtils.extractUserTurns(payload);
       if (!turns.length) return;
       const conversationId = ConversationUtils.getConversationId(payload) || requestId;
       if (conversationId !== requestId || conversationId !== context.conversationId) return;
+      acceptedConversationFetchOrder = context.fetchOrder;
       const currentNode = String(payload.current_node || '');
       const complete = !payload.page_info?.has_previous_page && !payload.page_info?.has_next_page;
       const previous = cachedIndexes.get(conversationId);
@@ -146,6 +156,10 @@
   if (typeof originalFetch === 'function' && !originalFetch.__timelineConversationBridge) {
     const wrappedFetch = function (...args) {
       const context = routeContext();
+      const requestId = conversationIdFromUrl(args[0] instanceof Request ? args[0].url : args[0]);
+      if (requestId && requestId === context.conversationId) {
+        context.fetchOrder = ++conversationFetchOrder;
+      }
       const responsePromise = originalFetch.apply(this, args);
       Promise.resolve(responsePromise).then(response => captureConversationResponse(args[0], response, args[1], context)).catch(() => {});
       return responsePromise;
