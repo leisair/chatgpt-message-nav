@@ -9,6 +9,8 @@
   const originalFetch = window.fetch;
   const fullIndexRequests = new Map();
   const modernReveals = new Map();
+  let activeConversationId = currentConversationId();
+  let routeGeneration = 0;
   const TURN_SELECTOR = '[data-turn-key]';
   const nativeScrollBlocks = new Map();
   let originalScrollIntoView = null;
@@ -32,6 +34,28 @@
     return index >= 0 ? String(parts[index + 1] || '') : '';
   }
 
+  function routeContext() {
+    return { conversationId: currentConversationId(), generation: routeGeneration };
+  }
+
+  function isCurrentRoute(context) {
+    const conversationId = currentConversationId();
+    return !!context
+      && context.generation === routeGeneration
+      && context.conversationId === activeConversationId
+      && context.conversationId === conversationId;
+  }
+
+  function handleRouteChange() {
+    routeGeneration += 1;
+    activeConversationId = currentConversationId();
+    for (const request of fullIndexRequests.values()) request.controller.abort();
+    fullIndexRequests.clear();
+    cachedIndexes.clear();
+    releaseNativeScrollBlock();
+    try { document.dispatchEvent(new CustomEvent('timeline-route-changed')); } catch {}
+  }
+
   function emitConversationIndex(index) {
     if (!index?.conversationId || !Array.isArray(index.turns)) return;
     try {
@@ -51,12 +75,15 @@
     } catch {}
   }
 
-  function loadFullConversationIndex(conversationId, input, init, currentNode) {
+  function loadFullConversationIndex(conversationId, input, init, currentNode, context) {
+    if (!isCurrentRoute(context) || conversationId !== context.conversationId) return;
+    const cached = cachedIndexes.get(conversationId);
+    if (cached?.complete && cached.currentNode === currentNode) return;
     const existing = fullIndexRequests.get(conversationId);
-    if (existing?.currentNode === currentNode) return;
+    if (existing?.currentNode === currentNode && existing.routeGeneration === context.generation) return;
     existing?.controller.abort();
     const controller = new AbortController();
-    const request = { controller, currentNode };
+    const request = { controller, currentNode, conversationId, routeGeneration: context.generation };
     fullIndexRequests.set(conversationId, request);
     // The paged endpoint omits earlier turns. Read the still-supported complete
     // branch endpoint separately using the page request's existing credentials.
@@ -64,28 +91,44 @@
     const url = new URL(`/backend-api/conversation/${encodeURIComponent(conversationId)}`, location.href);
     let fetchInput;
     try { fetchInput = new Request(url, input instanceof Request ? input : undefined); } catch { fetchInput = url.href; }
-    originalFetch.call(window, fetchInput, {
-      ...init, method: 'GET', body: undefined, signal: controller.signal
-    }).then(async response => {
+    let responsePromise;
+    try {
+      responsePromise = originalFetch.call(window, fetchInput, {
+        ...init, method: 'GET', body: undefined, signal: controller.signal
+      });
+    } catch (error) {
+      responsePromise = Promise.reject(error);
+    }
+    Promise.resolve(responsePromise).then(async response => {
+      if (!isCurrentRoute(context) || fullIndexRequests.get(conversationId) !== request) return;
       if (!response.ok) throw new Error('complete-index-request-failed');
       const payload = await response.json();
+      if (!isCurrentRoute(context) || fullIndexRequests.get(conversationId) !== request) return;
       const turns = ConversationUtils.extractUserTurns(payload);
-      if (!turns.length || fullIndexRequests.get(conversationId) !== request) return;
+      if (!turns.length) return;
       const index = { conversationId, turns, complete: true, currentNode };
       cachedIndexes.set(conversationId, index);
-      if (conversationId === currentConversationId()) emitConversationIndex(index);
+      emitConversationIndex(index);
     }).catch(() => {
-      if (!controller.signal.aborted) emitDiagnostic('conversation-index-failed', { reason: 'complete-index-request-failed' });
+      if (!controller.signal.aborted && isCurrentRoute(context)
+        && fullIndexRequests.get(conversationId) === request) {
+        emitDiagnostic('conversation-index-failed', { reason: 'complete-index-request-failed' });
+      }
+    }).finally(() => {
+      if (fullIndexRequests.get(conversationId) === request) fullIndexRequests.delete(conversationId);
     });
   }
 
-  function captureConversationResponse(input, response, init) {
+  function captureConversationResponse(input, response, init, context) {
     const requestId = conversationIdFromUrl(input instanceof Request ? input.url : input);
-    if (!requestId || !response?.ok || !ConversationUtils) return;
+    if (!requestId || requestId !== context?.conversationId || !isCurrentRoute(context)
+      || !response?.ok || !ConversationUtils) return;
     response.clone().json().then(payload => {
+      if (!isCurrentRoute(context)) return;
       const turns = ConversationUtils.extractUserTurns(payload);
       if (!turns.length) return;
       const conversationId = ConversationUtils.getConversationId(payload) || requestId;
+      if (conversationId !== requestId || conversationId !== context.conversationId) return;
       const currentNode = String(payload.current_node || '');
       const complete = !payload.page_info?.has_previous_page && !payload.page_info?.has_next_page;
       const previous = cachedIndexes.get(conversationId);
@@ -94,16 +137,17 @@
         cachedIndexes.set(conversationId, index);
         emitConversationIndex(index);
       }
-      if (!complete) loadFullConversationIndex(conversationId, input, init, currentNode);
-    }).catch(() => emitDiagnostic('conversation-index-failed', {
-      reason: 'response-parse-failed'
-    }));
+      if (!complete) loadFullConversationIndex(conversationId, input, init, currentNode, context);
+    }).catch(() => {
+      if (isCurrentRoute(context)) emitDiagnostic('conversation-index-failed', { reason: 'response-parse-failed' });
+    });
   }
 
   if (typeof originalFetch === 'function' && !originalFetch.__timelineConversationBridge) {
     const wrappedFetch = function (...args) {
+      const context = routeContext();
       const responsePromise = originalFetch.apply(this, args);
-      Promise.resolve(responsePromise).then(response => captureConversationResponse(args[0], response, args[1])).catch(() => {});
+      Promise.resolve(responsePromise).then(response => captureConversationResponse(args[0], response, args[1], context)).catch(() => {});
       return responsePromise;
     };
     try { Object.defineProperty(wrappedFetch, '__timelineConversationBridge', { value: true }); } catch {}
@@ -395,18 +439,24 @@
   });
   // pushState/replaceState do not emit popstate. Notify the isolated content
   // script synchronously, even when a blank new chat produces no DOM mutation.
+  // A route transition also retires every page-owned index/reveal session so
+  // late work from a previous route cannot populate the active conversation.
   for (const method of ['pushState', 'replaceState']) {
     const original = history[method];
     history[method] = function (...args) {
       const result = original.apply(this, args);
-      document.dispatchEvent(new CustomEvent('timeline-route-changed'));
+      handleRouteChange();
       return result;
     };
   }
 
+  window.addEventListener('popstate', handleRouteChange);
+
   window.addEventListener('pagehide', () => {
     releaseModernReveal();
     for (const request of fullIndexRequests.values()) request.controller.abort();
+    fullIndexRequests.clear();
+    cachedIndexes.clear();
     releaseNativeScrollBlock();
   }, { once: true });
 
