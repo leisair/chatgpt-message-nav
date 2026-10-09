@@ -14,11 +14,7 @@ if (-not $env:CHROME_PATH -and (Test-Path -LiteralPath $systemChrome)) {
   $env:CHROME_PATH = $systemChrome
 }
 
-foreach ($browserTest in @(
-  'tests/chatgpt-highlighter.browser.test.js',
-  'tests/chatgpt-modern-list.browser.test.js',
-  'tests/chatgpt-modern-highlighter.browser.test.js'
-)) {
+foreach ($browserTest in (Get-ChildItem -LiteralPath "$PSScriptRoot" -Filter '*.browser.test.js' | Sort-Object Name | Select-Object -ExpandProperty FullName)) {
   node $browserTest
   if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }

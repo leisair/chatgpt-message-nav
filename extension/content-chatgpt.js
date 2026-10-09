@@ -1702,8 +1702,9 @@ class TimelineManager {
                 this.pendingActiveId = null;
                 this.updateActiveDotUI();
             }
-            this.refreshMarkerScrollPositions();
-            this.syncTimelineTrackToMain();
+            const positions = this.refreshMarkerScrollPositions();
+            const scrollTop = this.scrollContainer.scrollTop;
+            this.syncTimelineTrackToMain({ positions, scrollTop, referenceY: this.getActiveReferenceY(scrollTop) });
             this.updateVirtualRangeAndRender();
 
             if (decision.shouldContinue) {

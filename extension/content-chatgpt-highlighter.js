@@ -74,6 +74,9 @@
       this.pendingSelection = null;
       this.editingId = null;
       this.updateTimelineDots();
+      this.mountedTurns.clear();
+      this.dirtyTurnIds.clear();
+      this.turnIdsByUnit = new WeakMap();
     }
 
     extractConversationIdFromPath(pathname = location.pathname) {
