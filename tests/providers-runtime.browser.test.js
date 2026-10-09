@@ -45,6 +45,13 @@ async function runProvider(provider) {
   const routeFor = id => isGemini ? `/gemini/app/${id}` : `/grok/c/${id}`;
   const server = http.createServer((request, response) => {
     if (request.url === '/favicon.ico') { response.writeHead(204); response.end(); return; }
+    if (request.url.startsWith('/delayed-image.svg')) {
+      setTimeout(() => {
+        response.writeHead(200, { 'content-type': 'image/svg+xml', 'cache-control': 'no-store' });
+        response.end('<svg xmlns="http://www.w3.org/2000/svg" width="640" height="128"><rect width="640" height="128" fill="#79a"/></svg>');
+      }, 120);
+      return;
+    }
     response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
     response.end(fixture);
   });
@@ -74,6 +81,37 @@ async function runProvider(provider) {
         jumpFrames: new Set(),
         maxJumpFrames: 0
       };
+      window.__providerLayoutStats = { messageReads: 0, scrollerReads: 0, metricReads: 0 };
+      window.__resetProviderLayoutStats = () => {
+        window.__providerLayoutStats.messageReads = 0;
+        window.__providerLayoutStats.scrollerReads = 0;
+        window.__providerLayoutStats.metricReads = 0;
+      };
+      const originalGetBoundingClientRect = Element.prototype.getBoundingClientRect;
+      Element.prototype.getBoundingClientRect = function (...args) {
+        if (this.matches?.('[data-testid="user-message"], .user-query-bubble-with-background')) {
+          window.__providerLayoutStats.messageReads++;
+        }
+        if (this.matches?.('.chat-history-scroll-container, .overflow-y-auto')) {
+          window.__providerLayoutStats.scrollerReads++;
+        }
+        return originalGetBoundingClientRect.apply(this, args);
+      };
+      for (const metricName of ['scrollHeight', 'clientHeight', 'clientWidth', 'scrollWidth']) {
+        let prototype = HTMLElement.prototype;
+        while (prototype && !Object.prototype.hasOwnProperty.call(prototype, metricName)) prototype = Object.getPrototypeOf(prototype);
+        const descriptor = prototype && Object.getOwnPropertyDescriptor(prototype, metricName);
+        if (!descriptor?.get) continue;
+        Object.defineProperty(prototype, metricName, {
+          ...descriptor,
+          get() {
+            if (this.matches?.('#conversation, .chat-history-scroll-container, .overflow-y-auto')) {
+              window.__providerLayoutStats.metricReads++;
+            }
+            return descriptor.get.call(this);
+          }
+        });
+      }
 
       for (const name of Object.keys(window.__providerTestStats.observers)) {
         const NativeObserver = window[name];
@@ -374,6 +412,337 @@ async function runProvider(provider) {
     assert.deepEqual(pageErrors, [], `${provider} runtime produces no page errors`);
 
     console.log(`ok - ${provider} runtime: 20 route/toggle cycles; managers=${stats.managerCount}; observers=${JSON.stringify(stats.observers)}; viewport=${JSON.stringify(stats.viewport)}; raf=${JSON.stringify(stats.raf)}; rebuild-ms median=${percentile(cycleTimes, 0.5).toFixed(1)} p95=${percentile(cycleTimes, 0.95).toFixed(1)}`);
+
+    const positionBenchmarks = [];
+    for (const count of [100, 1000]) {
+      await page.evaluate(({ providerName, messageCount }) => {
+        const manager = window.__providerManagerForTest();
+        const conversation = manager.conversationContainer;
+        const scroller = manager.scrollContainer;
+        scroller.scrollTop = 0;
+        conversation.style.cssText = 'position:relative;width:100%;height:auto;min-height:0;display:flex;flex-direction:column;gap:8px';
+        const fragment = document.createDocumentFragment();
+        for (let index = 0; index < messageCount; index++) {
+          const bubble = document.createElement('div');
+          bubble.textContent = `Benchmark message ${index + 1}`;
+          bubble.style.cssText = 'position:relative;top:auto;left:18%;width:55%;min-height:32px;flex:none;box-sizing:border-box';
+          if (providerName === 'gemini') bubble.className = 'user-query-bubble-with-background';
+          else bubble.setAttribute('data-testid', 'user-message');
+          fragment.appendChild(bubble);
+        }
+        conversation.replaceChildren(fragment);
+      }, { providerName: provider, messageCount: count });
+      await page.waitForFunction(expectedCount => {
+        const manager = window.__providerManagerForTest?.();
+        return manager && !manager.destroyed && manager.markers.length === expectedCount &&
+          manager.messagePositionCacheValid && manager.messageScrollYPositions.length === expectedCount;
+      }, count, { timeout: 10000 });
+      await page.waitForTimeout(100);
+
+      const benchmark = await page.evaluate(async () => {
+        const manager = window.__providerManagerForTest();
+        const scroller = manager.scrollContainer;
+        const referenceActiveIndex = current => {
+          const containerRect = current.scrollContainer.getBoundingClientRect();
+          const scrollTop = current.scrollContainer.scrollTop;
+          const ref = scrollTop + current.scrollContainer.clientHeight * 0.45;
+          let active = 0;
+          if (current.visibleUserTurns.size > 0) {
+            let bestIdx = -1;
+            let bestScore = Infinity;
+            for (const el of current.visibleUserTurns) {
+              const idx = current.markerIndexByEl.get(el);
+              if (typeof idx !== 'number') continue;
+              const top = current.markers[idx].el.getBoundingClientRect().top - containerRect.top + scrollTop;
+              const dy = ref - top;
+              const score = dy >= 0 ? dy : Math.abs(dy) + 10000;
+              if (score < bestScore) { bestScore = score; bestIdx = idx; }
+            }
+            if (bestIdx >= 0) return bestIdx;
+          }
+          for (let index = 0; index < current.markers.length; index++) {
+            const top = current.markers[index].el.getBoundingClientRect().top - containerRect.top + scrollTop;
+            if (top <= ref) active = index; else break;
+          }
+          return active;
+        };
+
+        manager.minActiveChangeInterval = 0;
+        const mismatches = [];
+        const durations = [];
+        let messageReads = 0;
+        let scrollerReads = 0;
+        let selectionMetricReads = 0;
+        const maxScroll = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
+        for (const fraction of [0, 0.08, 0.21, 0.4, 0.63, 0.82, 1]) {
+          scroller.scrollTop = maxScroll * fraction;
+          for (const includeVisible of [false, true]) {
+            manager.visibleUserTurns.clear();
+            if (includeVisible) {
+              const ref = scroller.scrollTop + manager.positionLayoutSnapshot.clientHeight * 0.45;
+              const center = Math.max(0, manager.upperBound(manager.messageScrollYPositions, ref));
+              for (let index = Math.max(0, center - 2); index <= Math.min(manager.markers.length - 1, center + 2); index++) {
+                manager.visibleUserTurns.add(manager.markers[index].el);
+              }
+            }
+            const expected = referenceActiveIndex(manager);
+            window.__resetProviderLayoutStats();
+            const repeats = 25;
+            const start = performance.now();
+            for (let repeat = 0; repeat < repeats; repeat++) {
+              manager.lastActiveChangeTime = -Infinity;
+              manager.computeActiveByScroll();
+            }
+            durations.push((performance.now() - start) / repeats);
+            messageReads += window.__providerLayoutStats.messageReads;
+            scrollerReads += window.__providerLayoutStats.scrollerReads;
+            selectionMetricReads += window.__providerLayoutStats.metricReads;
+            if (manager.activeIdx !== expected) mismatches.push({ fraction, includeVisible, expected, actual: manager.activeIdx });
+          }
+        }
+
+        window.__resetProviderLayoutStats();
+        for (const fraction of [0.05, 0.17, 0.31, 0.49, 0.67, 0.86, 0.98]) {
+          scroller.scrollTop = maxScroll * fraction;
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        }
+        const steadyScroll = { ...window.__providerLayoutStats };
+        return {
+          count: manager.markers.length,
+          cacheValid: manager.messagePositionCacheValid,
+          layoutSnapshot: manager.positionLayoutSnapshot,
+          selectionMessageReads: messageReads,
+          selectionScrollerReads: scrollerReads,
+          selectionMetricReads,
+          steadyScrollMessageReads: steadyScroll.messageReads,
+          steadyScrollScrollerReads: steadyScroll.scrollerReads,
+          steadyScrollMetricReads: steadyScroll.metricReads,
+          resizeObservedTargets: manager.resizeObservedElements.size,
+          intersectionObservedTargets: window.__providerTestStats.observers.IntersectionObserver.activeTargets,
+          mismatches,
+          medianMs: durations.slice().sort((a, b) => a - b)[Math.floor(durations.length / 2)] || 0,
+          p95Ms: durations.slice().sort((a, b) => a - b)[Math.ceil(durations.length * 0.95) - 1] || 0
+        };
+      });
+      assert.equal(benchmark.cacheValid, true, `${provider} ${count} message position cache is warm`);
+      assert.deepEqual(benchmark.mismatches, [], `${provider} ${count} cached active target matches original visible and binary-search selection`);
+      assert.equal(benchmark.selectionMessageReads, 0, `${provider} ${count} cached active selection reads no message layout`);
+      assert.equal(benchmark.selectionScrollerReads, 0, `${provider} ${count} cached active selection reads no scroller geometry`);
+      assert.equal(benchmark.selectionMetricReads, 0, `${provider} ${count} direct cached active selection reads no layout metrics`);
+      assert.equal(benchmark.steadyScrollMessageReads, 0, `${provider} ${count} steady scroll performs no per-message geometry reads`);
+      assert.equal(benchmark.steadyScrollMetricReads % 7, 0, `${provider} ${count} steady scroll metric reads group into one seven-field snapshot`);
+      assert.ok(benchmark.steadyScrollMetricReads <= 98, `${provider} ${count} steady scroll checks the constant-size snapshot at most once across each of 14 frames`);
+      assert.ok(benchmark.resizeObservedTargets <= count + 3, `${provider} ${count} ResizeObserver targets remain bounded`);
+      assert.equal(benchmark.intersectionObservedTargets, count, `${provider} ${count} IntersectionObserver targets match current messages`);
+      positionBenchmarks.push(benchmark);
+    }
+
+    const invalidationResults = await page.evaluate(async () => {
+      const manager = window.__providerManagerForTest();
+      manager.minActiveChangeInterval = 0;
+      const waitFrames = async () => {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      };
+
+      // Deliberately corrupt the ordered cache. Cache validation must reject it and
+      // active selection must fall back to the original live-layout scan.
+      const badPositions = manager.messageScrollYPositions.slice();
+      badPositions[1] = badPositions[0] - 50;
+      const abnormalCacheAccepted = manager.cacheRawMessageScrollPositions(manager.markers.map(marker => marker.el), badPositions);
+      manager.visibleUserTurns.clear();
+      manager.scrollContainer.scrollTop = Math.min(6000, manager.scrollContainer.scrollHeight / 2);
+      const fallbackExpected = (() => {
+        const containerRect = manager.scrollContainer.getBoundingClientRect();
+        const scrollTop = manager.scrollContainer.scrollTop;
+        const ref = scrollTop + manager.scrollContainer.clientHeight * 0.45;
+        let active = 0;
+        for (let index = 0; index < manager.markers.length; index++) {
+          const top = manager.markers[index].el.getBoundingClientRect().top - containerRect.top + scrollTop;
+          if (top <= ref) active = index; else break;
+        }
+        return active;
+      })();
+      window.__resetProviderLayoutStats();
+      manager.lastActiveChangeTime = -Infinity;
+      manager.computeActiveByScroll();
+      const abnormalFallback = {
+        cacheAccepted: abnormalCacheAccepted,
+        cacheValid: manager.messagePositionCacheValid,
+        expected: fallbackExpected,
+        actual: manager.activeIdx,
+        messageReads: window.__providerLayoutStats.messageReads
+      };
+      manager.measureCurrentMessageScrollPositions();
+
+      const waitForFreshCache = async previousVersion => {
+        for (let attempt = 0; attempt < 30; attempt++) {
+          await waitFrames();
+          if (manager.messagePositionCacheValid && manager.messagePositionCacheVersion > previousVersion) return true;
+        }
+        return false;
+      };
+
+      const textBeforeVersion = manager.messagePositionCacheVersion;
+      const laterBeforeText = manager.messageScrollYPositions[30];
+      manager.markers[10].el.textContent = ('rewrap text that expands this message onto many lines ').repeat(30);
+      const textInvalidated = await waitForFreshCache(textBeforeVersion);
+      const laterAfterText = manager.messageScrollYPositions[30];
+
+      const imageMarker = manager.markers[40].el;
+      const imageBeforeVersion = manager.messagePositionCacheVersion;
+      const laterBeforeImage = manager.messageScrollYPositions[60];
+      const imageLoad = await new Promise((resolve, reject) => {
+        const image = new Image();
+        image.style.cssText = 'display:block;width:100%;height:auto';
+        const timeout = setTimeout(() => reject(new Error('delayed image did not load')), 5000);
+        image.addEventListener('load', async () => {
+          clearTimeout(timeout);
+          const versionAtLoad = manager.messagePositionCacheVersion;
+          await waitForFreshCache(Math.max(imageBeforeVersion, versionAtLoad));
+          resolve({ versionAtLoad, finalVersion: manager.messagePositionCacheVersion });
+        }, { once: true });
+        image.addEventListener('error', () => { clearTimeout(timeout); reject(new Error('delayed image failed to load')); }, { once: true });
+        imageMarker.appendChild(image);
+        image.src = `${location.origin}/delayed-image.svg?stamp=${Date.now()}`;
+      });
+      const laterAfterImage = manager.messageScrollYPositions[60];
+
+      const resizeBeforeVersion = manager.messagePositionCacheVersion;
+      manager.scrollContainer.style.height = '560px';
+      const resizeInvalidated = await new Promise(resolve => {
+        const check = () => {
+          if (manager.messagePositionCacheValid && manager.messagePositionCacheVersion > resizeBeforeVersion &&
+              manager.positionLayoutSnapshot?.clientHeight === 560) return resolve(true);
+          requestAnimationFrame(check);
+        };
+        check();
+        setTimeout(() => resolve(false), 3000);
+      });
+
+      const fontBeforeVersion = manager.messagePositionCacheVersion;
+      document.fonts.dispatchEvent(new Event('loadingdone'));
+      const fontInvalidated = await waitForFreshCache(fontBeforeVersion);
+
+      const viewportBeforeVersion = manager.messagePositionCacheVersion;
+      window.dispatchEvent(new Event('resize'));
+      const windowResizeInvalidated = await waitForFreshCache(viewportBeforeVersion);
+
+      // Simulate a metric change that produces neither a mutation nor a resize
+      // notification, then let the ordinary scroll RAF discover it.
+      for (let attempt = 0; attempt < 5 && (manager.scrollRafId !== null || manager.positionMeasureRafId !== null); attempt++) {
+        await waitFrames();
+      }
+      const originalReadSnapshot = manager.readMessagePositionLayoutSnapshot.bind(manager);
+      const silentMetricBaseHeight = originalReadSnapshot().contentHeight;
+      manager.readMessagePositionLayoutSnapshot = () => {
+        const metrics = originalReadSnapshot();
+        return metrics ? { ...metrics, contentHeight: metrics.contentHeight + 1 } : metrics;
+      };
+      const silentMetricBeforeVersion = manager.messagePositionCacheVersion;
+      manager.scrollContainer.dispatchEvent(new Event('scroll'));
+      let silentMetricFrames = 0;
+      const silentMetricRemeasured = await new Promise(resolve => {
+        const check = () => {
+          silentMetricFrames++;
+          if (manager.messagePositionCacheValid && manager.messagePositionCacheVersion > silentMetricBeforeVersion) return resolve(true);
+          if (silentMetricFrames >= 5) return resolve(false);
+          requestAnimationFrame(check);
+        };
+        requestAnimationFrame(check);
+      });
+      const silentMetricVersionDelta = manager.messagePositionCacheVersion - silentMetricBeforeVersion;
+      const silentMetricSnapshotHeight = manager.positionLayoutSnapshot?.contentHeight;
+      manager.readMessagePositionLayoutSnapshot = originalReadSnapshot;
+
+      const disconnectedMarkerVersion = manager.messagePositionCacheVersion;
+      const removedMarker = manager.markers[500].el;
+      removedMarker.remove();
+      await waitFrames();
+      const disconnectedMarkerRejected = !manager.messagePositionCacheValid &&
+        manager.markers[500]?.el === removedMarker && !removedMarker.isConnected &&
+        manager.messageScrollYByEl.size === 0 && manager.messageScrollYPositions.length === 0 &&
+        manager.messagePositionCacheVersion > disconnectedMarkerVersion;
+
+      return {
+        abnormalFallback,
+        textInvalidated,
+        textCoordinateShift: laterAfterText - laterBeforeText,
+        imageInvalidated: imageLoad.finalVersion > imageLoad.versionAtLoad && imageLoad.finalVersion > imageBeforeVersion,
+        imageCoordinateShift: laterAfterImage - laterBeforeImage,
+        resizeInvalidated,
+        resizedClientHeight: manager.positionLayoutSnapshot?.clientHeight,
+        fontInvalidated,
+        windowResizeInvalidated,
+        silentMetricRemeasured,
+        silentMetricVersionDelta,
+        silentMetricFrames,
+        silentMetricBaseHeight,
+        silentMetricSnapshotHeight,
+        disconnectedMarkerRejected
+      };
+    });
+    assert.equal(invalidationResults.abnormalFallback.cacheAccepted, false, `${provider} abnormal cache positions are rejected`);
+    assert.equal(invalidationResults.abnormalFallback.cacheValid, false, `${provider} abnormal position cache stays invalid`);
+    assert.equal(invalidationResults.abnormalFallback.actual, invalidationResults.abnormalFallback.expected, `${provider} abnormal cache uses the original safe active target selection`);
+    assert.ok(invalidationResults.abnormalFallback.messageReads > 0, `${provider} abnormal cache falls back to live message geometry`);
+    assert.equal(invalidationResults.textInvalidated, true, `${provider} text rewrap invalidates and rebuilds the position cache`);
+    assert.ok(invalidationResults.textCoordinateShift > 0, `${provider} text rewrap refreshes later raw message coordinates`);
+    assert.equal(invalidationResults.imageInvalidated, true, `${provider} delayed image load invalidates the position cache`);
+    assert.ok(invalidationResults.imageCoordinateShift > 0, `${provider} delayed image load refreshes later raw message coordinates`);
+    assert.equal(invalidationResults.resizeInvalidated, true, `${provider} ResizeObserver refreshes client-size snapshot`);
+    assert.equal(invalidationResults.resizedClientHeight, 560, `${provider} resized client height is captured`);
+    assert.equal(invalidationResults.fontInvalidated, true, `${provider} FontFaceSet loadingdone invalidates the position cache`);
+    assert.equal(invalidationResults.windowResizeInvalidated, true, `${provider} window resize invalidates the position cache`);
+    assert.equal(invalidationResults.silentMetricRemeasured, true, `${provider} scroll RAF detects a silent layout metric change: ${JSON.stringify(invalidationResults)}`);
+    assert.equal(invalidationResults.silentMetricVersionDelta, 1, `${provider} silent metric change coalesces to one cache measurement`);
+    assert.ok(invalidationResults.silentMetricFrames <= 3, `${provider} silent metric change is remeasured by the following frame`);
+    assert.equal(invalidationResults.silentMetricSnapshotHeight, invalidationResults.silentMetricBaseHeight + 1,
+      `${provider} silent metric test records the changed content height in the cache`);
+    assert.equal(invalidationResults.disconnectedMarkerRejected, true, `${provider} cache rejects a disconnected marker before debounced rebuild`);
+    await page.waitForFunction(() => {
+      const manager = window.__providerManagerForTest?.();
+      return manager && !manager.destroyed && manager.markers.length === 999 && manager.messagePositionCacheValid;
+    }, null, { timeout: 3000 });
+
+    const cacheCleanup = await page.evaluate(() => {
+      const old = window.__providerManagerForTest();
+      const themeObserver = old.themeObserver;
+      const resizeObserver = old.resizeObserver;
+      const intersectionObserver = old.intersectionObserver;
+      const themeCallback = themeObserver.__providerEntry.callback;
+      const resizeCallback = resizeObserver.__providerEntry.callback;
+      const intersectionCallback = intersectionObserver.__providerEntry.callback;
+      const viewportCallback = old.onVisualViewportResize;
+      old.invalidateMessageScrollPositions();
+      const pendingMeasure = old.positionMeasureRafId;
+      const versionBeforeStaleCallbacks = old.messagePositionCacheVersion;
+      old.destroy();
+      themeCallback([], themeObserver);
+      resizeCallback([], resizeObserver);
+      intersectionCallback([], intersectionObserver);
+      viewportCallback();
+      return {
+        pendingMeasureCanceled: pendingMeasure !== null && !window.__providerTestStats.raf.pending.has(pendingMeasure),
+        cleared: old.messageScrollYByEl.size === 0 && old.messageScrollYPositions.length === 0 &&
+          old.resizeObservedElements.size === 0 && !old.messagePositionCacheValid && old.positionLayoutSnapshot === null,
+        staleCallbacksIgnored: old.messagePositionCacheVersion === versionBeforeStaleCallbacks,
+        destroyedObserverTargets: [themeObserver, resizeObserver, intersectionObserver].map(observer => observer.__providerEntry?.targets.size ?? -1),
+        resizeObservers: window.__providerTestStats.observers.ResizeObserver.active,
+        intersectionObservers: window.__providerTestStats.observers.IntersectionObserver.active,
+        liveManagers: window.__providerManagersForTest.filter(manager => !manager.destroyed).length,
+        viewportListeners: window.__providerTestStats.viewport.listeners.size
+      };
+    });
+    assert.equal(cacheCleanup.pendingMeasureCanceled, true, `${provider} destroy cancels a queued cache measurement`);
+    assert.equal(cacheCleanup.cleared, true, `${provider} destroy clears cached nodes, coordinates, resize targets, and snapshot`);
+    assert.equal(cacheCleanup.staleCallbacksIgnored, true, `${provider} stale theme, resize, and viewport callbacks are ignored`);
+    assert.deepEqual(cacheCleanup.destroyedObserverTargets, [0, 0, 0], `${provider} destroy disconnects each manager observer`);
+    assert.equal(cacheCleanup.liveManagers, 0, `${provider} lifecycle leaves no live managers after destroy`);
+    assert.equal(cacheCleanup.resizeObservers, 0, `${provider} destroy disconnects its ResizeObserver`);
+    assert.equal(cacheCleanup.intersectionObservers, 0, `${provider} destroy disconnects its IntersectionObserver`);
+    assert.equal(cacheCleanup.viewportListeners, 0, `${provider} destroy removes its visualViewport listener`);
+
+    console.log(`ok - ${provider} raw position cache: ${positionBenchmarks.map(item => `${item.count} messages reads=${item.selectionMessageReads}/${item.selectionScrollerReads}/${item.selectionMetricReads} cached-selection, ${item.steadyScrollMessageReads}/${item.steadyScrollScrollerReads}/${item.steadyScrollMetricReads} steady-scroll; RO/IO=${item.resizeObservedTargets}/${item.intersectionObservedTargets}; median=${item.medianMs.toFixed(4)}ms p95=${item.p95Ms.toFixed(4)}ms`).join('; ')}; invalidation=${JSON.stringify(invalidationResults)}; cleanup=${JSON.stringify(cacheCleanup)}`);
   } finally {
     await page.close();
     await browser.close();

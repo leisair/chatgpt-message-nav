@@ -208,9 +208,19 @@
       this.intersectionObserver = null;
       this.visibleUserTurns = new Set();
       this.markerIndexByEl = new Map();
+      this.messageScrollYByEl = new Map();
+      this.messageScrollYPositions = [];
+      this.messagePositionCacheValid = false;
+      this.messagePositionCacheVersion = 0;
+      this.positionLayoutSnapshot = null;
+      this.positionMeasureRafId = null;
+      this.resizeObservedElements = new Set();
       // Phase 9+: content mutation + debounced rebuild
       this.mutationObserver = null;
       this.rebuildTimer = null;
+      this.onMediaLoad = null;
+      this.fontFaceSet = null;
+      this.onFontsLoaded = null;
       this.destroyed = false;
       this.initAbortController = null;
     }
@@ -245,6 +255,7 @@
       try { this.attachIntersectionObserver(); } catch {}
       try { window.addEventListener('resize', this.onWindowResize = () => {
         if (this.destroyed) return;
+        this.invalidateMessageScrollPositions();
         // Reposition tooltip if visible
         try {
           if (this.ui?.tooltip?.classList.contains('visible')) {
@@ -273,6 +284,7 @@
         if (!this.themeObserver) {
           this.themeObserver = new MutationObserver(() => {
             if (this.destroyed) return;
+            this.invalidateMessageScrollPositions();
             try {
               // Reposition tooltip if visible
               if (this.ui?.tooltip?.classList.contains('visible')) {
@@ -303,14 +315,15 @@
       // Phase 9: ResizeObserver on timeline bar
       try {
         if (!this.resizeObserver && this.timelineBar) {
-          this.resizeObserver = new ResizeObserver(() => {
+          this.resizeObserver = new ResizeObserver((entries) => {
             if (this.destroyed) return;
+            if (entries.some(entry => entry.target !== this.timelineBar)) this.invalidateMessageScrollPositions();
             this.updateTimelineGeometry();
             this.updateVirtualRangeAndRender();
             this.syncTimelineTrackToMain();
             this.updateSlider();
           });
-          try { this.resizeObserver.observe(this.timelineBar); } catch {}
+          this.updateResizeObserverTargets();
         }
       } catch {}
       // Phase 9: visual viewport resize
@@ -319,6 +332,7 @@
           this.visualViewport = window.visualViewport;
           this.onVisualViewportResize = () => {
             if (this.destroyed) return;
+            this.invalidateMessageScrollPositions();
             this.updateTimelineGeometry();
             this.updateVirtualRangeAndRender();
             this.syncTimelineTrackToMain();
@@ -384,6 +398,7 @@
 
       // Content mutation observer (append new messages, container swaps)
       try { this.attachContentObserver(); } catch {}
+      try { this.attachMediaAndFontListeners(); } catch {}
     }
 
     injectUI() {
@@ -498,6 +513,9 @@
       try { this.track?.removeEventListener('scroll', this.onTrackScroll); } catch {}
       try { window.removeEventListener('scroll', this.onScroll); } catch {}
       try { window.removeEventListener('storage', this.onStorage); } catch {}
+      try { this.conversationContainer?.removeEventListener('load', this.onMediaLoad, true); } catch {}
+      try { this.conversationContainer?.removeEventListener('error', this.onMediaLoad, true); } catch {}
+      try { this.fontFaceSet?.removeEventListener('loadingdone', this.onFontsLoaded); } catch {}
       try { this.visualViewport?.removeEventListener('resize', this.onVisualViewportResize); } catch {}
       try { this.themeObserver?.disconnect(); } catch {}
       try { this.resizeObserver?.disconnect(); } catch {}
@@ -514,6 +532,7 @@
       if (this.activeChangeTimer !== null) { try { clearTimeout(this.activeChangeTimer); } catch {} this.activeChangeTimer = null; }
       if (this.scrollRafId !== null) { try { cancelAnimationFrame(this.scrollRafId); } catch {} this.scrollRafId = null; }
       if (this.showRafId !== null) { try { cancelAnimationFrame(this.showRafId); } catch {} this.showRafId = null; }
+      if (this.positionMeasureRafId !== null) { try { cancelAnimationFrame(this.positionMeasureRafId); } catch {} this.positionMeasureRafId = null; }
       try { this.timelineBar?.remove(); } catch {}
       try { this.ui.slider?.remove(); } catch {}
       try { this.ui.tooltip?.remove(); } catch {}
@@ -530,6 +549,9 @@
       this.onWindowResize = null;
       this.onTrackScroll = null;
       this.onStorage = null;
+      this.onMediaLoad = null;
+      this.fontFaceSet = null;
+      this.onFontsLoaded = null;
       this.onManualJumpCancel = null;
       this.currentTooltipDot = null;
       this.pressTargetDot = null;
@@ -539,8 +561,155 @@
       this.yPositions.length = 0;
       this.visibleUserTurns.clear();
       this.markerIndexByEl.clear();
+      this.messageScrollYByEl.clear();
+      this.messageScrollYPositions.length = 0;
+      this.messagePositionCacheValid = false;
+      this.positionLayoutSnapshot = null;
+      this.resizeObservedElements.clear();
       this.truncateCache.clear();
       this.starred.clear();
+    }
+
+    readMessagePositionLayoutSnapshot() {
+      const scroller = this.scrollContainer;
+      const conversation = this.conversationContainer;
+      if (!scroller || !conversation) return null;
+      return {
+        scrollHeight: scroller.scrollHeight,
+        clientHeight: scroller.clientHeight,
+        clientWidth: scroller.clientWidth,
+        scrollWidth: scroller.scrollWidth,
+        contentHeight: conversation.scrollHeight,
+        contentClientHeight: conversation.clientHeight,
+        contentWidth: conversation.clientWidth
+      };
+    }
+
+    cacheRawMessageScrollPositions(nodes, positions) {
+      const metrics = this.readMessagePositionLayoutSnapshot();
+      let valid = nodes.length > 0 && nodes.length === positions.length && nodes.length === this.markers.length &&
+        !!this.conversationContainer && nodes.every(node => !!node?.isConnected && this.conversationContainer.contains(node));
+      const rangePad = Math.max(2048, (metrics?.clientHeight || 0) * 2);
+      let previous = -Infinity;
+      if (valid) {
+        for (const position of positions) {
+          if (!Number.isFinite(position) || position + 1 < previous ||
+              (metrics && (position < -rangePad || position > metrics.scrollHeight + rangePad))) {
+            valid = false;
+            break;
+          }
+          previous = position;
+        }
+      }
+      this.messageScrollYByEl.clear();
+      this.messageScrollYPositions.length = 0;
+      if (valid) {
+        for (let i = 0; i < nodes.length; i++) this.messageScrollYByEl.set(nodes[i], positions[i]);
+        this.messageScrollYPositions.push(...positions);
+      }
+      this.messagePositionCacheValid = valid;
+      this.positionLayoutSnapshot = metrics;
+      this.messagePositionCacheVersion++;
+      return valid;
+    }
+
+    measureCurrentMessageScrollPositions() {
+      if (this.destroyed || !this.scrollContainer || !this.conversationContainer || this.markers.length === 0) {
+        this.cacheRawMessageScrollPositions([], []);
+        return false;
+      }
+      const containerRect = this.scrollContainer.getBoundingClientRect();
+      const scrollTop = this.scrollContainer.scrollTop;
+      const nodes = this.markers.map(marker => marker.el);
+      if (nodes.some(node => !node?.isConnected || !this.conversationContainer.contains(node))) {
+        this.cacheRawMessageScrollPositions([], []);
+        return false;
+      }
+      const positions = nodes.map(el => {
+        const rect = el.getBoundingClientRect();
+        return (rect.top - containerRect.top) + scrollTop;
+      });
+      if (!this.cacheRawMessageScrollPositions(nodes, positions)) return false;
+      const first = positions[0];
+      const last = positions[positions.length - 1];
+      const span = Math.max(1, last - first);
+      this.firstOffset = first;
+      this.spanPx = span;
+      for (let i = 0; i < this.markers.length; i++) {
+        const ratio = this.clamp01((positions[i] - first) / span);
+        this.markers[i].y = positions[i];
+        this.markers[i].baseN = ratio;
+        this.markers[i].n = ratio;
+      }
+      return true;
+    }
+
+    isMessagePositionLayoutSnapshotCurrent() {
+      if (!this.messagePositionCacheValid || !this.positionLayoutSnapshot) return false;
+      const current = this.readMessagePositionLayoutSnapshot();
+      const previous = this.positionLayoutSnapshot;
+      if (current && current.scrollHeight === previous.scrollHeight &&
+          current.clientHeight === previous.clientHeight && current.clientWidth === previous.clientWidth &&
+          current.scrollWidth === previous.scrollWidth && current.contentHeight === previous.contentHeight &&
+          current.contentClientHeight === previous.contentClientHeight && current.contentWidth === previous.contentWidth) return true;
+      this.invalidateMessageScrollPositions();
+      return false;
+    }
+
+    invalidateMessageScrollPositions(scheduleMeasurement = true) {
+      if (this.destroyed) return;
+      this.messagePositionCacheValid = false;
+      if (!scheduleMeasurement || this.positionMeasureRafId !== null) return;
+      this.positionMeasureRafId = requestAnimationFrame(() => {
+        this.positionMeasureRafId = null;
+        if (this.destroyed || !this.measureCurrentMessageScrollPositions()) return;
+        this.updateTimelineGeometry();
+        this.updateVirtualRangeAndRender();
+        this.syncTimelineTrackToMain();
+        this.updateSlider();
+        this.computeActiveByScroll();
+        this.updateActiveDotUI();
+      });
+    }
+
+    attachMediaAndFontListeners() {
+      if (this.destroyed) return;
+      try { this.conversationContainer?.removeEventListener('load', this.onMediaLoad, true); } catch {}
+      try { this.conversationContainer?.removeEventListener('error', this.onMediaLoad, true); } catch {}
+      try { this.fontFaceSet?.removeEventListener('loadingdone', this.onFontsLoaded); } catch {}
+      this.onMediaLoad = (event) => {
+        if (this.destroyed) return;
+        const tag = event?.target?.tagName;
+        if (tag === 'IMG' || tag === 'VIDEO') this.invalidateMessageScrollPositions();
+      };
+      try { this.conversationContainer?.addEventListener('load', this.onMediaLoad, true); } catch {}
+      try { this.conversationContainer?.addEventListener('error', this.onMediaLoad, true); } catch {}
+      this.fontFaceSet = document.fonts || null;
+      this.onFontsLoaded = () => {
+        if (!this.destroyed) this.invalidateMessageScrollPositions();
+      };
+      try { this.fontFaceSet?.addEventListener('loadingdone', this.onFontsLoaded); } catch {}
+      try { this.fontFaceSet?.ready?.then(this.onFontsLoaded); } catch {}
+    }
+
+    updateResizeObserverTargets() {
+      if (this.destroyed || !this.resizeObserver) return;
+      const next = new Set([this.timelineBar, this.scrollContainer, this.conversationContainer]);
+      for (const marker of this.markers) if (marker?.el) next.add(marker.el);
+      next.delete(null);
+      for (const target of Array.from(this.resizeObservedElements)) {
+        if (!next.has(target)) {
+          try { this.resizeObserver.unobserve(target); } catch {}
+          this.resizeObservedElements.delete(target);
+        }
+      }
+      for (const target of next) {
+        if (this.resizeObservedElements.has(target)) continue;
+        try {
+          this.resizeObserver.observe(target);
+          this.resizeObservedElements.add(target);
+        } catch {}
+      }
     }
 
     // --- Phase 9+: content observer & rebind ---
@@ -549,6 +718,7 @@
       try { this.mutationObserver?.disconnect(); } catch {}
       this.mutationObserver = new MutationObserver(() => {
         if (this.destroyed) return;
+        this.invalidateMessageScrollPositions();
         try { this.ensureContainersUpToDate(); } catch {}
         if (this.rebuildTimer) { try { clearTimeout(this.rebuildTimer); } catch {} }
         this.rebuildTimer = setTimeout(() => {
@@ -556,11 +726,23 @@
           if (!this.destroyed) this.rebuildAndRefresh();
         }, 250);
       });
-      try { this.mutationObserver.observe(this.conversationContainer, { childList: true, subtree: true }); } catch {}
+      try {
+        this.mutationObserver.observe(this.conversationContainer, {
+          childList: true,
+          characterData: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['class', 'style', 'src', 'width', 'height']
+        });
+      } catch {}
     }
 
     rebuildAndRefresh() {
       if (this.destroyed) return;
+      if (this.positionMeasureRafId !== null) {
+        try { cancelAnimationFrame(this.positionMeasureRafId); } catch {}
+        this.positionMeasureRafId = null;
+      }
       try { this.rebuildMarkersPhase4(); } catch {}
       try { this.updateTimelineGeometry(); } catch {}
       try { this.updateVirtualRangeAndRender(); } catch {}
@@ -584,6 +766,8 @@
     }
 
     rebindConversationContainer(newConv) {
+      try { this.conversationContainer?.removeEventListener('load', this.onMediaLoad, true); } catch {}
+      try { this.conversationContainer?.removeEventListener('error', this.onMediaLoad, true); } catch {}
       // Detach old listeners bound to old containers
       try { this.scrollContainer?.removeEventListener('scroll', this.onScroll); } catch {}
       try { window.removeEventListener('scroll', this.onScroll); } catch {}
@@ -596,6 +780,7 @@
       // Re-attach scroll sync & observer
       this.attachScrollSync();
       this.attachContentObserver();
+      this.attachMediaAndFontListeners();
       // Rebuild markers and refresh geometry
       this.rebuildAndRefresh();
     }
@@ -636,7 +821,16 @@
       try { this.trackContent.querySelectorAll('.timeline-dot').forEach(n => n.remove()); } catch {}
 
       const nodes = this.collectUserNodes();
-      if (nodes.length === 0) return;
+      if (nodes.length === 0) {
+        this.markers = [];
+        this.yPositions = [];
+        this.firstOffset = 0;
+        this.spanPx = 1;
+        this.markerIndexByEl.clear();
+        this.cacheRawMessageScrollPositions([], []);
+        this.updateResizeObserverTargets();
+        return;
+      }
 
       // Compute absolute Y relative to scroll container
       const cRect = this.scrollContainer.getBoundingClientRect();
@@ -672,6 +866,8 @@
         try { this.markerIndexByEl?.set(el, i); } catch {}
         return marker;
       });
+      this.cacheRawMessageScrollPositions(nodes, ys);
+      this.updateResizeObserverTargets();
 
       try { console.debug(`[GrokTimeline] markers=${this.markers.length}, spanPx=${this.spanPx}`); } catch {}
     }
@@ -844,9 +1040,10 @@
       this.scrollRafId = requestAnimationFrame(() => {
         this.scrollRafId = null;
         if (this.destroyed) return;
+        this.isMessagePositionLayoutSnapshotCurrent();
         this.syncTimelineTrackToMain();
         this.updateVirtualRangeAndRender();
-        this.computeActiveByScroll();
+        if (this.positionMeasureRafId === null) this.computeActiveByScroll();
         this.updateSlider();
       });
     }
@@ -854,7 +1051,8 @@
     syncTimelineTrackToMain() {
       if (!this.track || !this.scrollContainer || !this.contentHeight) return;
       const scrollTop = this.scrollContainer.scrollTop;
-      const ref = scrollTop + this.scrollContainer.clientHeight * 0.45;
+      const clientHeight = this.positionLayoutSnapshot?.clientHeight || this.scrollContainer.clientHeight;
+      const ref = scrollTop + clientHeight * 0.45;
       const span = Math.max(1, this.spanPx || 1);
       const r = this.clamp01((ref - (this.firstOffset || 0)) / span);
       const maxScroll = Math.max(0, this.contentHeight - (this.track.clientHeight || 0));
@@ -864,9 +1062,13 @@
 
     computeActiveByScroll() {
       if (this.destroyed || !this.scrollContainer || this.markers.length === 0) return;
-      const containerRect = this.scrollContainer.getBoundingClientRect();
       const scrollTop = this.scrollContainer.scrollTop;
-      const ref = scrollTop + this.scrollContainer.clientHeight * 0.45;
+      const cacheUsable = this.messagePositionCacheValid &&
+        this.messageScrollYPositions.length === this.markers.length &&
+        !!this.positionLayoutSnapshot;
+      const clientHeight = cacheUsable ? this.positionLayoutSnapshot?.clientHeight : null;
+      const ref = scrollTop + (clientHeight || this.scrollContainer.clientHeight) * 0.45;
+      const containerRect = cacheUsable ? null : this.scrollContainer.getBoundingClientRect();
       let active = 0;
       if (this.visibleUserTurns && this.visibleUserTurns.size > 0) {
         let bestIdx = -1;
@@ -875,23 +1077,33 @@
           const idx = this.markerIndexByEl?.get(el);
           if (typeof idx !== 'number') continue;
           const m = this.markers[idx]; if (!m) continue;
-          const top = m.el.getBoundingClientRect().top - containerRect.top + scrollTop;
+          const top = cacheUsable
+            ? this.messageScrollYPositions[idx]
+            : m.el.getBoundingClientRect().top - containerRect.top + scrollTop;
           const dy = ref - top;
           const score = (dy >= 0) ? dy : Math.abs(dy) + 10000;
           if (score < bestScore) { bestScore = score; bestIdx = idx; }
         }
         if (bestIdx >= 0) active = bestIdx; else {
+          if (cacheUsable) {
+            active = Math.max(0, this.upperBound(this.messageScrollYPositions, ref));
+          } else {
+            for (let i = 0; i < this.markers.length; i++) {
+              const m = this.markers[i];
+              const top = m.el.getBoundingClientRect().top - containerRect.top + scrollTop;
+              if (top <= ref) active = i; else break;
+            }
+          }
+        }
+      } else {
+        if (cacheUsable) {
+          active = Math.max(0, this.upperBound(this.messageScrollYPositions, ref));
+        } else {
           for (let i = 0; i < this.markers.length; i++) {
             const m = this.markers[i];
             const top = m.el.getBoundingClientRect().top - containerRect.top + scrollTop;
             if (top <= ref) active = i; else break;
           }
-        }
-      } else {
-        for (let i = 0; i < this.markers.length; i++) {
-          const m = this.markers[i];
-          const top = m.el.getBoundingClientRect().top - containerRect.top + scrollTop;
-          if (top <= ref) active = i; else break;
         }
       }
       if (this.activeIdx !== active) {
