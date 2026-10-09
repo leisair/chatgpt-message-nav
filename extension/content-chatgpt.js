@@ -584,7 +584,7 @@ class TimelineManager {
             onDiagnostic: detail => this.diagnostics.record(`bridge-${detail.event || 'diagnostic'}`, detail)
         });
         this.onManualVirtualScrollIntent = event => {
-            if (!this.virtualJumpSession && !this.isScrolling && !this.activeNavigationLock) return;
+            if (!this.virtualJumpSession && !this.isScrolling && !this.activeNavigationLock && this.scrollCorrectionRafId === null) return;
             if (event?.type !== 'keydown' && event.target?.closest?.('.chatgpt-timeline-bar, .timeline-left-slider')) return;
             if (event?.type === 'keydown') {
                 const tag = String(event.target?.tagName || '').toLowerCase();
@@ -820,6 +820,7 @@ class TimelineManager {
     
     cancelSmoothScroll() {
         this.navigationController.stopAnimation();
+        this.cancelScrollCorrection();
         this.isScrolling = false;
         this.unlockScrollAnchoring();
     }

@@ -139,6 +139,51 @@ async function main() {
       manager.refreshMarkerScrollPositions();
       return results;
     });
+    const rapid = await page.evaluate(async () => {
+      const manager = timelineManagerInstance;
+      const controller = manager.navigationController;
+      const animate = controller.animate;
+      let latest = null;
+      let staleWrites = 0;
+      const ids = manager.markers.filter(marker => marker.element?.isConnected).map(marker => marker.id);
+      controller.animate = function(session, options) {
+        latest = session;
+        const write = options.write;
+        return animate.call(this, session, { ...options, write(...args) {
+          if (latest !== session) staleWrites++;
+          write(...args);
+        } });
+      };
+      for (let index = 0; index < 3; index++) {
+        manager.jumpToTurn(ids[index % ids.length]);
+        await new Promise(resolve => setTimeout(resolve, 100));
+      }
+      const expected = ids[2 % ids.length];
+      const latestTarget = latest?.targetId;
+      document.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 10 }));
+      await new Promise(resolve => setTimeout(resolve, 100));
+      const stopped = !manager.isScrolling && controller.getCurrent() === null;
+      controller.animate = animate;
+      return { staleWrites, latestTarget, expected, stopped };
+    });
+    assert.equal(rapid.staleWrites, 0, 'superseded mounted jumps never write after the latest click');
+    assert.equal(rapid.latestTarget, rapid.expected);
+    assert.equal(rapid.stopped, true, 'manual input ends the latest animation');
+    const correction = await page.evaluate(async () => {
+      const manager = timelineManagerInstance;
+      const target = manager.markers.find(marker => marker.element?.isConnected).element;
+      manager.beginScrollCorrection(target, { duration: 500 });
+      const scheduled = manager.scrollCorrectionRafId !== null;
+      document.dispatchEvent(new WheelEvent('wheel', { deltaY: 20, bubbles: true }));
+      const canceled = manager.scrollCorrectionRafId === null;
+      const generation = manager.scrollCorrectionSession;
+      await new Promise(resolve => setTimeout(resolve, 60));
+      return { scheduled, canceled, remainsCanceled: manager.scrollCorrectionRafId === null, generation, currentGeneration: manager.scrollCorrectionSession };
+    });
+    assert.equal(correction.scheduled, true);
+    assert.equal(correction.canceled, true, 'manual scrolling cancels post-animation correction immediately');
+    assert.equal(correction.remainsCanceled, true);
+    assert.equal(correction.generation, correction.currentGeneration);
     const stopped = await page.evaluate(async () => {
       const manager = timelineManagerInstance;
       manager.scheduleConversationIndex();
