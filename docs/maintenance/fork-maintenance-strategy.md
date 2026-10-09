@@ -34,30 +34,26 @@ feature/grok-support
 
 ### 自维护集成分支
 
-建议建立一个长期自用集成分支，例如：
+2026-10-09 已建立长期自用集成分支：
 
 ```text
 maintain/main
 ```
 
-或：
-
-```text
-fork-maintained
-```
-
-这个分支用于合并所有已验证且自己需要的改动，包括上游尚未合并的修复和新功能。
+该分支从已验证的本地 3.3.3 归档基线建立，没有设置上游跟踪。它用于集成本地自动化通过的改动；真实浏览器验收及发布另行记录。
 
 推荐合并方式：
 
 ```bash
-git switch -c maintain/main origin/main
-git merge fix/chatgpt-marker-collapse-fallback
-git merge fix/tooltip-hover-stability
-git merge feature/grok-support
+git switch -c perf/example maintain/main
+# 实施和验证后
+git switch maintain/main
+git merge --ff-only perf/example
 ```
 
 之后日常加载、测试、打包和发布都优先基于该集成分支。
+
+本轮性能维护的边界、分阶段提交、恢复方法和验收状态见 [3.3.4 性能验收记录](runtime-performance-3.3.4.md)。DeepSeek 暂不改动；用户收藏、高亮存储及外部 API 保持原有格式。保留正式历史分支，不自动将旧 worktree 实现合入自维护主线。
 
 ## PR 策略
 

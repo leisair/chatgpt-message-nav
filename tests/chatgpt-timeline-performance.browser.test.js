@@ -155,7 +155,9 @@ async function main() {
         } });
       };
       for (let index = 0; index < 3; index++) {
-        manager.jumpToTurn(ids[index % ids.length]);
+        const dot = manager.markerMap.get(ids[index % ids.length])?.dotElement;
+        if (!dot) throw new Error('Mounted turn has no rendered click target');
+        dot.click();
         await new Promise(resolve => setTimeout(resolve, 100));
       }
       const expected = ids[2 % ids.length];
@@ -184,17 +186,37 @@ async function main() {
     assert.equal(correction.canceled, true, 'manual scrolling cancels post-animation correction immediately');
     assert.equal(correction.remainsCanceled, true);
     assert.equal(correction.generation, correction.currentGeneration);
+    const removedTarget = await page.evaluate(async () => {
+      const manager = timelineManagerInstance;
+      const marker = manager.markers.find(item => item.element?.isConnected);
+      const target = marker.element;
+      const parent = target.parentNode;
+      const next = target.nextSibling;
+      manager.smoothScrollTo(target, 600, { targetId: marker.id });
+      target.remove();
+      await new Promise(resolve => setTimeout(resolve, 70));
+      const canceled = !manager.isScrolling && manager.navigationController.getCurrent() === null;
+      parent.insertBefore(target, next);
+      return canceled;
+    });
+    assert.equal(removedTarget, true, 'target removal ends a mounted ChatGPT animation');
     const stopped = await page.evaluate(async () => {
       const manager = timelineManagerInstance;
       manager.scheduleConversationIndex();
       manager.debouncedRecalculateAndRender();
-      manager.destroy();
+      const marker = manager.markers.find(item => item.element?.isConnected);
+      manager.smoothScrollTo(marker.element, 600, { targetId: marker.id });
+      history.pushState({}, '', '/c/perf-route-replacement');
+      await new Promise(resolve => setTimeout(resolve, 70));
       const requests = counts.requests.length;
       await new Promise(resolve => setTimeout(resolve, 400));
-      return { requestsBefore: requests, requestsAfter: counts.requests.length,
+      return { destroyed: manager.destroyed, animationStopped: !manager.isScrolling && manager.navigationController.getCurrent() === null,
+        requestsBefore: requests, requestsAfter: counts.requests.length,
         observed: manager.observedUserTurns.size, markers: manager.markerMap.size };
     });
     assert.equal(stopped.requestsBefore, stopped.requestsAfter, 'destroy cancels pending index reads');
+    assert.equal(stopped.destroyed, true, 'route change destroys the old conversation instance');
+    assert.equal(stopped.animationStopped, true, 'route change cancels the old mounted animation');
     assert.equal(stopped.observed, 0);
     assert.equal(stopped.markers, 0);
     assert.deepEqual(errors, []);
