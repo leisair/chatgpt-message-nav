@@ -28,6 +28,7 @@
         ? options.cancelFrame
         : (frameId => cancelAnimationFrame(frameId));
       this.animationFrameId = null;
+      this.animationFrameToken = 0;
     }
 
     start(input = {}) {
@@ -145,7 +146,6 @@
       this.markAnimating(session);
       let startedAt = null;
       const frame = currentTime => {
-        this.animationFrameId = null;
         if (!this.isCurrent(session) || session.state !== 'animating') return;
         if (typeof options.isValid === 'function' && !options.isValid(session)) {
           const failed = this.fail(session, 'animation-owner-invalid');
@@ -164,20 +164,35 @@
         write(position, progress, session);
         options.onProgress?.(progress, session);
         if (progress < 1) {
-          this.animationFrameId = this.requestFrame(frame);
+          scheduleFrame();
           return;
         }
         const completed = this.complete(session);
         options.onComplete?.(completed);
       };
-      this.animationFrameId = this.requestFrame(frame);
+      const scheduleFrame = () => {
+        const token = ++this.animationFrameToken;
+        let frameId = null;
+        const callback = currentTime => {
+          // A cancelled callback may still be delivered by a host scheduler.
+          // Only the callback that owns the current handle can advance or clear it.
+          if (this.animationFrameToken !== token || this.animationFrameId !== frameId) return;
+          this.animationFrameId = null;
+          frame(currentTime);
+        };
+        frameId = this.requestFrame(callback);
+        this.animationFrameId = frameId;
+      };
+      scheduleFrame();
       return true;
     }
 
     stopAnimation() {
-      if (this.animationFrameId === null) return;
-      try { this.cancelFrame(this.animationFrameId); } catch {}
+      const frameId = this.animationFrameId;
       this.animationFrameId = null;
+      this.animationFrameToken += 1;
+      if (frameId === null) return;
+      try { this.cancelFrame(frameId); } catch {}
     }
 
     emit(previousState, state, session) {

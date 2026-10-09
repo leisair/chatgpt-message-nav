@@ -30,6 +30,7 @@ function createController() {
 function createFrameScheduler() {
   let sequence = 0;
   const callbacks = new Map();
+  const cancelled = [];
   return {
     request(callback) {
       const id = ++sequence;
@@ -37,7 +38,11 @@ function createFrameScheduler() {
       return id;
     },
     cancel(id) {
+      cancelled.push(id);
       callbacks.delete(id);
+    },
+    callback(id) {
+      return callbacks.get(id);
     },
     step(time) {
       const pending = Array.from(callbacks.values());
@@ -46,6 +51,9 @@ function createFrameScheduler() {
     },
     size() {
       return callbacks.size;
+    },
+    cancelledIds() {
+      return cancelled.slice();
     }
   };
 }
@@ -217,9 +225,60 @@ run('cancelling an animation removes its pending frame and prevents completion',
   assert.equal(scheduler.size(), 0);
 });
 
+run('a late superseded frame cannot clear or write through a newer animation handle', () => {
+  const scheduler = createFrameScheduler();
+  const writes = [];
+  const controller = new NavigationSessionController({
+    requestFrame: callback => scheduler.request(callback),
+    cancelFrame: id => scheduler.cancel(id)
+  });
+  const first = controller.start({
+    conversationId: 'conversation-1',
+    targetId: 'turn-1',
+    targetIndex: 0
+  }).session;
+  controller.markReady(first);
+  controller.animate(first, {
+    duration: 600,
+    readStart: () => 1000,
+    readTarget: () => 100,
+    write: (position, progress, session) => writes.push({ position, progress, targetId: session.targetId })
+  });
+  const oldFrameId = controller.animationFrameId;
+  const oldCallback = scheduler.callback(oldFrameId);
+  assert.equal(typeof oldCallback, 'function');
+
+  const second = controller.start({
+    conversationId: 'conversation-1',
+    targetId: 'turn-2',
+    targetIndex: 1
+  }).session;
+  controller.markReady(second);
+  controller.animate(second, {
+    duration: 600,
+    readStart: () => 1000,
+    readTarget: () => 200,
+    write: (position, progress, session) => writes.push({ position, progress, targetId: session.targetId })
+  });
+  const newFrameId = controller.animationFrameId;
+  assert.notEqual(newFrameId, oldFrameId);
+
+  oldCallback(16);
+  assert.deepEqual(writes, [], 'a callback from the superseded animation cannot write');
+  assert.equal(controller.animationFrameId, newFrameId, 'the stale callback cannot erase the new animation handle');
+
+  controller.cancel(second, 'route-change');
+  assert.equal(controller.animationFrameId, null);
+  assert.ok(scheduler.cancelledIds().includes(newFrameId), 'cancellation still reaches the new frame handle');
+  assert.equal(scheduler.size(), 0);
+  oldCallback(32);
+  assert.deepEqual(writes, [], 'a late callback delivered after cancellation also cannot write');
+});
+
 run('an invalid animation owner fails instead of completing against a replaced container', () => {
   const scheduler = createFrameScheduler();
-  let valid = true;
+  const target = { isConnected: true };
+  const writes = [];
   let failure = null;
   const controller = new NavigationSessionController({
     requestFrame: callback => scheduler.request(callback),
@@ -235,15 +294,17 @@ run('an invalid animation owner fails instead of completing against a replaced c
     duration: 600,
     readStart: () => 1000,
     readTarget: () => 100,
-    isValid: () => valid,
-    write: () => {},
+    isValid: () => target.isConnected,
+    write: position => writes.push(position),
     onFailure: failed => { failure = failed; }
   });
-  valid = false;
+  target.isConnected = false;
   scheduler.step(0);
 
   assert.equal(session.state, 'failed');
   assert.equal(session.reason, 'animation-owner-invalid');
   assert.equal(failure, session);
   assert.equal(controller.getCurrent(), null);
+  assert.deepEqual(writes, [], 'a removed animation target cannot reach the scroll writer');
+  assert.equal(scheduler.size(), 0);
 });
