@@ -9,8 +9,6 @@
     green: '绿色高亮',
     red: '红色高亮'
   };
-  const CONVERSATION_NODE_SELECTOR = '[data-turn-key], [data-chatgpt-search-unit-key]';
-
   class ChatGPTHighlighter {
     constructor() {
       this.conversationId = this.extractConversationIdFromPath(location.pathname);
@@ -20,9 +18,26 @@
       this.editingId = null;
       this.panelOpen = false;
       this.observer = null;
+      this.observerOptions = {
+        childList: true,
+        subtree: true,
+        characterData: true,
+        attributes: true,
+        attributeFilter: [
+          'data-chatgpt-search-unit-key',
+          'data-chatgpt-search-message-ids',
+          'data-conversation-role',
+          'data-markdown-text-style',
+          'data-testid',
+          'data-tool-result',
+          'data-tool-call',
+          'data-target-turn-id'
+        ]
+      };
+      this.mountedTurns = new Map();
+      this.turnIdsByUnit = new WeakMap();
+      this.dirtyTurnIds = new Set();
       this.renderTimer = null;
-      this.isRendering = false;
-      this.suppressMutationsUntil = 0;
       this.selectionReadVersion = 0;
       this.mouseUpHadSelection = false;
       this.renderDeferredForSelection = false;
@@ -268,25 +283,116 @@
 
     observePage() {
       this.observer = new MutationObserver(mutations => {
-        if (this.isRendering || Date.now() < this.suppressMutationsUntil) return;
-        if (!mutations.some(mutation => this.isRelevantConversationMutation(mutation))) return;
-        this.scheduleRender();
+        this.handlePageMutations(mutations);
       });
-      try { this.observer.observe(document.body, { childList: true, subtree: true }); } catch {}
+      this.refreshMountedTurnLookup();
+      this.connectPageObserver();
     }
 
-    isRelevantConversationMutation(mutation) {
+    connectPageObserver() {
+      try {
+        if (this.observer && document.body) this.observer.observe(document.body, this.observerOptions);
+      } catch {}
+    }
+
+    refreshMountedTurnLookup() {
+      this.mountedTurns.clear();
+      this.turnIdsByUnit = new WeakMap();
+      document.querySelectorAll('[data-chatgpt-search-unit-key][data-chatgpt-search-message-ids]')
+        .forEach(unit => this.registerMountedTurn(unit));
+    }
+
+    registerMountedTurn(unit) {
+      if (!unit?.isConnected || !this.isModernAssistantUnit(unit)) return null;
+      const turnId = this.getTurnId(unit);
+      if (!turnId) return null;
+      const previousTurnId = this.turnIdsByUnit.get(unit);
+      if (previousTurnId && previousTurnId !== turnId && this.mountedTurns.get(previousTurnId) === unit) {
+        this.mountedTurns.delete(previousTurnId);
+      }
+      this.turnIdsByUnit.set(unit, turnId);
+      this.mountedTurns.set(turnId, unit);
+      return turnId;
+    }
+
+    unregisterMountedTurn(unit) {
+      if (!unit) return null;
+      const turnId = this.turnIdsByUnit.get(unit) || this.getTurnId(unit);
+      if (turnId && this.mountedTurns.get(turnId) === unit) this.mountedTurns.delete(turnId);
+      try { this.turnIdsByUnit.delete(unit); } catch {}
+      return turnId || null;
+    }
+
+    getAssistantUnitsInNode(node) {
+      const element = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
+      if (!element || element.closest?.('.ct-highlighter-ui')) return [];
+      const units = [];
+      if (element.matches?.('[data-chatgpt-search-unit-key]')) units.push(element);
+      try {
+        element.querySelectorAll?.('[data-chatgpt-search-unit-key]').forEach(unit => units.push(unit));
+      } catch {}
+      return units;
+    }
+
+    isTimelineDotMutation(mutation) {
       const target = mutation?.target?.nodeType === Node.ELEMENT_NODE
         ? mutation.target
         : mutation?.target?.parentElement;
-      if (target?.closest?.('.ct-highlighter-ui')) return false;
-      if (target?.closest?.(CONVERSATION_NODE_SELECTOR)) return true;
+      if (target?.closest?.('.timeline-dot, .chatgpt-timeline-bar')) return true;
       const changedNodes = [...(mutation?.addedNodes || []), ...(mutation?.removedNodes || [])];
       return changedNodes.some(node => {
         const element = node?.nodeType === Node.ELEMENT_NODE ? node : node?.parentElement;
         if (!element || element.closest?.('.ct-highlighter-ui')) return false;
-        return element.matches?.(CONVERSATION_NODE_SELECTOR) || !!element.querySelector?.(CONVERSATION_NODE_SELECTOR);
+        return element.matches?.('.timeline-dot, .chatgpt-timeline-bar')
+          || !!element.querySelector?.('.timeline-dot, .chatgpt-timeline-bar');
       });
+    }
+
+    handlePageMutations(mutations, { schedule = true } = {}) {
+      let timelineDotsChanged = false;
+      let conversationChanged = false;
+      for (const mutation of mutations || []) {
+        const target = mutation?.target?.nodeType === Node.ELEMENT_NODE
+          ? mutation.target
+          : mutation?.target?.parentElement;
+        if (target?.closest?.('.ct-highlighter-ui')) continue;
+        if (this.isTimelineDotMutation(mutation)) timelineDotsChanged = true;
+
+        const affectedUnits = new Set();
+        const targetUnit = target?.closest?.('[data-chatgpt-search-unit-key]');
+        if (targetUnit) affectedUnits.add(targetUnit);
+        for (const node of mutation?.removedNodes || []) {
+          this.getAssistantUnitsInNode(node).forEach(unit => affectedUnits.add(unit));
+        }
+        for (const node of mutation?.addedNodes || []) {
+          this.getAssistantUnitsInNode(node).forEach(unit => affectedUnits.add(unit));
+        }
+
+        for (const unit of affectedUnits) {
+          const previousTurnId = this.turnIdsByUnit.get(unit);
+          if (previousTurnId) {
+            this.dirtyTurnIds.add(previousTurnId);
+            conversationChanged = true;
+          }
+
+          if (unit.isConnected && this.isModernAssistantUnit(unit)) {
+            const turnId = this.registerMountedTurn(unit);
+            if (turnId) {
+              this.dirtyTurnIds.add(turnId);
+              conversationChanged = true;
+            }
+          } else if (previousTurnId || this.turnIdsByUnit.has(unit)) {
+            const removedTurnId = this.unregisterMountedTurn(unit);
+            if (removedTurnId) {
+              this.dirtyTurnIds.add(removedTurnId);
+              conversationChanged = true;
+            }
+          }
+        }
+      }
+
+      if (timelineDotsChanged) this.updateTimelineDots();
+      if (conversationChanged && schedule) this.scheduleRender();
     }
 
     scheduleRender() {
@@ -296,7 +402,7 @@
         this.renderDeferredForSelection = true;
         return;
       }
-      this.renderTimer = setTimeout(() => this.renderAll(), 180);
+      this.renderTimer = setTimeout(() => this.renderDirtyTurns(), 180);
     }
 
     handleSelectionChange() {
@@ -527,9 +633,10 @@
       if (this.editingId) {
         const record = this.records.find(item => item.id === this.editingId);
         if (record) {
+          const turnId = record.turnId;
           record.color = color;
           this.saveRecords();
-          this.renderAll();
+          this.renderAll([turnId]);
         }
         this.hideToolbar();
         return;
@@ -541,7 +648,7 @@
       this.saveRecords();
       try { window.getSelection()?.removeAllRanges(); } catch {}
       this.hideToolbar();
-      this.renderAll();
+      this.renderAll([pending.turnId]);
     }
 
     replaceSelectionHighlight(pending, color) {
@@ -638,39 +745,98 @@
 
     deleteHighlight(id) {
       if (!id) return;
+      const removed = this.records.find(record => record.id === id);
       const next = this.records.filter(record => record.id !== id);
       if (next.length === this.records.length) return;
       this.records = next;
       this.saveRecords();
-      this.renderAll();
+      this.renderAll(removed ? [removed.turnId] : []);
     }
 
     getTurnById(turnId) {
       if (!turnId) return null;
-      return Array.from(document.querySelectorAll('[data-chatgpt-search-unit-key][data-chatgpt-search-message-ids]'))
-        .find(unit => this.isModernAssistantUnit(unit) && this.getTurnId(unit) === String(turnId)) || null;
+      const key = String(turnId);
+      const turn = this.mountedTurns.get(key) || null;
+      if (!turn?.isConnected || !this.isModernAssistantUnit(turn) || this.getTurnId(turn) !== key) {
+        if (turn) this.unregisterMountedTurn(turn);
+        return null;
+      }
+      return turn;
     }
 
-    renderAll() {
+    renderAll(turnIds = null) {
       this.renderTimer = null;
+      const targetIds = turnIds == null
+        ? this.records.map(record => String(record.turnId))
+        : Array.from(turnIds, turnId => String(turnId));
+      targetIds.forEach(turnId => this.dirtyTurnIds.add(turnId));
+      this.renderList();
+      this.updateTimelineDots();
+      if (this.hasActiveTextSelection()) {
+        this.renderDeferredForSelection = true;
+        return;
+      }
+      this.renderDirtyTurns();
+    }
+
+    renderDirtyTurns() {
+      this.renderTimer = null;
+      if (!this.dirtyTurnIds.size) return;
       if (this.hasActiveTextSelection()) {
         this.renderDeferredForSelection = true;
         return;
       }
       this.renderDeferredForSelection = false;
-      this.isRendering = true;
-      this.suppressMutationsUntil = Date.now() + 80;
+
+      // Drain page work queued before disconnecting so external changes are not
+      // mistaken for our own wrapping mutations or lost during the render.
+      const pendingMutations = this.observer?.takeRecords?.() || [];
+      if (pendingMutations.length) this.handlePageMutations(pendingMutations, { schedule: false });
+      if (this.hasActiveTextSelection()) {
+        this.renderDeferredForSelection = true;
+        return;
+      }
+
+      const turnIds = Array.from(this.dirtyTurnIds);
+      this.dirtyTurnIds.clear();
+      try { this.observer?.disconnect(); } catch {}
       try {
-        this.unwrapAllMarks();
-        const sorted = this.records.slice().sort((a, b) => {
-          if (a.turnId === b.turnId) return Number(b.startOffset) - Number(a.startOffset);
-          return String(a.turnId).localeCompare(String(b.turnId));
-        });
-        for (const record of sorted) this.renderRecord(record);
-        this.renderList();
-        this.updateTimelineDots();
+        for (const turnId of turnIds) this.renderTurn(turnId);
       } finally {
-        this.isRendering = false;
+        this.connectPageObserver();
+      }
+    }
+
+    renderTurn(turnId) {
+      const turn = this.getTurnById(turnId);
+      if (!turn) return;
+      const root = this.resolveTextRoot(turn);
+      if (!root) return;
+
+      this.unwrapMarksWithinTurn(turn);
+      const fullText = this.getRootText(root);
+      const matches = this.records
+        .filter(record => String(record.turnId) === String(turnId))
+        .map(record => ({ record, match: Utils.findTextAnchor(fullText, record) }))
+        .filter(item => item.match)
+        .sort((a, b) => b.match.startOffset - a.match.startOffset || b.match.endOffset - a.match.endOffset);
+      for (const { record, match } of matches) {
+        // Wrapping changes text-node boundaries, so offsets are recomputed for
+        // each range from the turn's current DOM rather than cached as nodes.
+        this.wrapTextOffsets(root, match.startOffset, match.endOffset, record);
+      }
+    }
+
+    unwrapMarksWithinTurn(turn) {
+      const marks = [];
+      if (turn.matches?.('mark.ct-highlight-mark')) marks.push(turn);
+      try { turn.querySelectorAll('mark.ct-highlight-mark').forEach(mark => marks.push(mark)); } catch {}
+      for (const mark of marks) {
+        const parent = mark.parentNode;
+        if (!parent) continue;
+        while (mark.firstChild) parent.insertBefore(mark.firstChild, mark);
+        parent.removeChild(mark);
+        try { parent.normalize(); } catch {}
       }
     }
 
@@ -682,16 +848,6 @@
         parent.removeChild(mark);
         try { parent.normalize(); } catch {}
       });
-    }
-
-    renderRecord(record) {
-      const turn = this.getTurnById(record.turnId);
-      if (!turn) return;
-      const root = this.resolveTextRoot(turn);
-      if (!root) return;
-      const match = Utils.findTextAnchor(this.getRootText(root), record);
-      if (!match) return;
-      this.wrapTextOffsets(root, match.startOffset, match.endOffset, record);
     }
 
     getTextNodes(root) {
