@@ -1352,7 +1352,7 @@ class TimelineManager {
 
     handleVirtualJumpResult(detail) {
         const session = this.virtualJumpSession;
-        if (!ConversationUtils?.isMatchingJumpResult?.(session, detail)) return;
+        if (!ConversationUtils?.isMatchingJumpResult?.(session, detail) || !this.isPendingVirtualReveal(session)) return;
         this.diagnostics.record('reveal-result', {
             conversationId: detail?.conversationId || this.conversationId,
             requestId: detail?.requestId,
@@ -1381,7 +1381,7 @@ class TimelineManager {
     }
 
     failVirtualReveal(session, reason = 'reveal-timeout') {
-        if (!this.isCurrentVirtualJump(session) || this.completePendingVirtualJump()) return;
+        if (!this.isPendingVirtualReveal(session) || this.completePendingVirtualJump()) return;
         session.failureReason = reason;
         this.abortVirtualJump(session);
     }
@@ -1398,7 +1398,7 @@ class TimelineManager {
     }
 
     startVirtualSmoothCompletion(session) {
-        if (!this.isCurrentVirtualJump(session) || session.handoffStarted) return;
+        if (!this.isPendingVirtualReveal(session) || !session.completing || session.handoffStarted) return;
         if (session.state === 'revealing') this.navigationController.markReady(session);
         session.handoffStarted = true;
         // The target is already mounted and smoothScrollTo re-measures its
@@ -1414,7 +1414,7 @@ class TimelineManager {
     }
 
     finishVirtualSmoothCompletion(session) {
-        if (!this.isCurrentVirtualJump(session)) return;
+        if (!this.isPendingVirtualReveal(session) || session.state !== 'ready') return;
         const targetId = session.targetId;
         const resolved = this.resolvePendingJumpTarget({ targetId });
         if (!resolved?.targetElement) {
@@ -1515,10 +1515,16 @@ class TimelineManager {
         return true;
     }
 
+    isPendingVirtualReveal(session = this.virtualJumpSession) {
+        return !!session && this.isCurrentVirtualJump(session)
+            && session.targetId === this.pendingVirtualJumpId
+            && (session.state === 'revealing' || session.state === 'ready');
+    }
+
     completePendingVirtualJump() {
         const session = this.virtualJumpSession;
-        const targetId = String(session?.targetId || this.pendingVirtualJumpId || '').trim();
-        if (!targetId) return;
+        if (!this.isPendingVirtualReveal(session)) return false;
+        const targetId = String(this.pendingVirtualJumpId || '').trim();
         const resolved = this.resolvePendingJumpTarget({ targetId });
         if (!resolved?.targetElement) return false;
         if (!session || session.completing) return true;
@@ -1538,6 +1544,9 @@ class TimelineManager {
     }
 
     smoothScrollTo(targetElement, duration = 600, options = {}) {
+        // A duplicate handoff must not stop the animation that already owns this session.
+        if (options.navigationSession && (!this.isCurrentVirtualJump(options.navigationSession)
+            || !['revealing', 'ready'].includes(options.navigationSession.state))) return false;
         this.cancelSmoothScroll();
         this.cancelScrollCorrection();
         let navigationSession = options.navigationSession || null;
