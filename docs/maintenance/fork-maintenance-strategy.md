@@ -53,7 +53,7 @@ git merge --ff-only perf/example
 
 之后日常加载、测试、打包和发布都优先基于该集成分支。
 
-本轮性能维护的边界、分阶段提交、恢复方法和验收状态见 [3.3.4 性能验收记录](runtime-performance-3.3.4.md)。DeepSeek 暂不改动；用户收藏、高亮存储及外部 API 保持原有格式。保留正式历史分支，不自动将旧 worktree 实现合入自维护主线。
+本轮性能维护的边界、分阶段提交、恢复方法和验收状态见 [3.3.4 性能验收记录](runtime-performance-3.3.4.md)。用户收藏、高亮存储及外部 API 保持原有格式。保留正式历史分支，不自动将旧 worktree 实现合入自维护主线。
 
 ## PR 策略
 
@@ -85,7 +85,7 @@ git merge --ff-only perf/example
 2. 通用浏览增强层
    - 更好的会话定位、当前段落追踪、快捷跳转。
    - 更稳定的滚动和阅读体验。
-   - 可跨 ChatGPT、Gemini、DeepSeek、Grok 复用。
+   - 可跨 ChatGPT、Gemini、Grok 复用。
 
 3. 个人工作流层
    - 面向维护者自己日常 ChatGPT 使用习惯的功能。
@@ -145,3 +145,16 @@ maintain/main
 ```
 
 后续个人功能先进入 `maintain/main` 或从它切出的 `feature/*` 分支。等功能稳定、边界清楚后，再判断是否值得整理成上游 PR。
+
+## 2026-10-10
+
+移除 DeepSeek 适配、注入入口和设置项。保留已有收藏与高亮数据。
+
+### 3.3.5 packaging
+
+- Local CRX/ZIP: `dist/chatgpt-conversation-timeline-3.3.5.*`.
+- Existing signing key and extension ID verified: `nbpleifolenlnghompfcheflncodlfoj`.
+- Both archives contain 22 files matching the current extension source exactly; DeepSeek assets are absent.
+- Full automated suite and popup state checks passed before the version update; project validation passed again after synchronizing 3.3.5 metadata.
+- Packaged from `maintain/main`; source and version metadata are committed together for 3.3.5. No automatic installation or public release performed. Real-browser acceptance for this removal remains pending.
+- Packaging verification records were removed when the user deleted `git-backups`. Old packages were removed; the root `extension.crx` now matches the retained 3.3.5 package in `dist`. The signing key remains local and ignored by Git.
