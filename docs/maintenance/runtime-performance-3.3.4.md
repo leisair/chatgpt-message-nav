@@ -50,14 +50,28 @@ ChatGPT 坐标补齐 CPU 微基准（合成坐标、30 次采样，不含 DOM �
 
 ## 最终自动化与本地状态
 
-- 3.3.4 完整入口退出 0，包括 Node 合约和所有 6 个浏览器 fixture；源版本、锁文件、13 个脚本语法及 `git diff --check` 通过。最终完整日志：归档目录中的 `final-3.3.4-suite.log`。
-- 代码及版本收尾提交：`318d9dae4e74503ff8d3fe33e4149f35483c0c11`，已快进合入 `maintain/main`。源码 Git 树 SHA-1：`8281b8bec45485ad27ee44b0aec5db037f6e5d27`。
-- 最终工作目录的扩展文件集合 SHA-256：`9f471ca4a5e7f5ca1deb46460064696d5827b56bc57efecf75382b1bd77f03df`。逐文件 SHA 及算法保存在 `source-3.3.4-sha256.json`；集合算法为按路径排序的 `path<TAB>file-SHA256<LF>` 字符串再做 SHA-256。Git 换行规范化不改变源码树，验收加载文件时使用此逐文件清单。
+- 2026-10-10 修正后完整入口退出 0，包括 Node 合约和所有 7 个浏览器 fixture；源版本、锁文件、13 个脚本语法及 `git diff --check` 通过。最新完整日志：`D:\Projects\AITimeLine\git-backups\20261010-navigation-reentry\full-suite.log`。首次性能整合日志仍保存在原归档的 `final-3.3.4-suite.log`。
+- 初次代码及版本收尾提交：`318d9dae4e74503ff8d3fe33e4149f35483c0c11`；跳转重入修正：`ad24bc4d6ed01cb3f29063c0ac4e624209160f39`，均快进集成到 `maintain/main`。最新源码 Git 树 SHA-1：`a2fb3e352596da3687fb12a8b64fdfbc8899520f`。
+- 最新工作目录的扩展文件集合 SHA-256：`2088c0e0fba6227a9d9441352e87b6a0fc91ec9f44a6d541d46aa5595a790935`。逐文件 SHA 及算法保存在新归档 `20261010-navigation-reentry/source-3.3.4-sha256.json`；集合算法为按路径排序的 `path<TAB>file-SHA256<LF>` 字符串再做 SHA-256。Git 换行规范化不改变源码树，验收加载文件时使用此逐文件清单。原归档的指纹保留，不覆盖历史证据。
 - 四个本轮临时 worktree 均已确认干净，`git cherry` 证明全部补丁已集成后移除。原始工作提交及临时 refs 保存在已验证的 `integrated-worktrees.bundle`；对应补丁等价证明亦在归档内。`work/perf-*` 与 `perf/runtime-stability` 已删除。
 - 最终全部 worktree 范围只剩 `D:\Projects\AITimeLine\chatgpt-conversation-timeline`，当前分支 `maintain/main`，无上游跟踪。正式/历史分支保留：`main`、`feature/grok-support`、`fix/chatgpt-marker-collapse-fallback`、`local/pr-version`、`main-local-backup-before-upstream-sync` 及归档基线。
 - `dist` 的 6 个既有安装包均与原归档 SHA-256 一致。没有生成新安装包、发布标签、PR 或推送；用户数据没有迁移或删除。最终 refs、worktree 清单及完整 Git bundle 另存私有归档。
 
 ## 真实浏览器验收
+
+### 2026-10-10：ChatGPT 跳转重入修正与专项通过
+
+用户报告 `Navigation animation requires ready state, received animating`，并指出动画期间连续点击会出现错位。确认该缺少状态判断的逻辑在归档 3.3.3 已存在；初次性能修复没有覆盖“正在动画中再次重算”的组合，原动画取消验收不能作为完整跳转正确性保证。
+
+浏览器 fixture 在修复前只点击一次并于 40ms 后重算即可复现同一异常。根因是普通已挂载跳转也保存在 `virtualJumpSession`，标记重算无条件调用交接，被误当作待完成的虚拟加载；再次启动前先取消已有动画，再因 `animating` 状态抛错。修正仅允许当前待挂载目标、`revealing/ready` 阶段进行交接，动画开始后的迟到结果、失败及重复交接不取消或重启动画。控制器状态约束、600ms 动画及存储格式保持不变。
+
+新增回归覆盖单击/三次间隔 100ms 实际点击/同目标重复点击并同时重算；等待完整动画后断言最后目标的真实滚动位置，而非只断言最后 requestId。另覆盖虚拟动画中的重算、迟到失败及重复交接，当前动画句柄保持不变。完整测试通过。
+
+RoxyBrowser 日常配置已启用本仓库加载的 3.3.4（ID `aebaiidflbimjfpfbildjlihmbpnfkga`），旧签名 3.3.3 已停用。确认页面没有草稿且未生成后，重新加载扩展及页面并在前台检查；实际加载的两份跳转脚本与本地源码一致。已挂载 5 个目标，上述三种点击场景最后活动标记正确，目标误差均为 0px，无新运行异常。实际 `content-chatgpt.js` SHA-256：`80bf58d3a25cd40b63a990827dbb48b9bf1b59ee36257a734af4b2948e3efbf5`；完整结果在新归档的 `live-result.json`。验收后恢复原滚动位置；未发送聊天、未改写消息或用户存储。
+
+扩展管理页仍保留修复前的 1 次错误记录，计数没有增加，没有自动清除历史日志。此次实际验收范围是 ChatGPT 跳转专项；Gemini/Grok 与其他功能、视觉交互仍待验收。
+
+### 2026-10-09：初次日常配置核对（历史状态）
 
 用户指定 RoxyBrowser 日常配置。已连接该配置的 RoxyChrome 调试端口（核心 `Chrome/149.0.7827.22`），发现 ChatGPT 页面及扩展管理页；扩展 ID `nbpleifolenlnghompfcheflncodlfoj`，当前启用版本 **3.3.3**，报告运行时错误 0。管理接口未返回路径，随后通过该配置的 Secure Preferences 与扩展目录核实加载自 `…\Default\Extensions\nbpleifolenlnghompfcheflncodlfoj\3.3.3_0`。其 `content-chatgpt.js` SHA-256 为 `4951aed60188a5e93dde125d2abfb3f6e3245c1399772c277609b85d3d4e96aa`，与归档基线一致。完整加载路径记录在私有归档的 `roxy-installed-source.json`。当前没有 Gemini/Grok 会话页。
 
