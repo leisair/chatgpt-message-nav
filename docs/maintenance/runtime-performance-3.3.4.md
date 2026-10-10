@@ -55,7 +55,18 @@ ChatGPT 坐标补齐 CPU 微基准（合成坐标、30 次采样，不含 DOM �
 - 最新工作目录的扩展文件集合 SHA-256：`2088c0e0fba6227a9d9441352e87b6a0fc91ec9f44a6d541d46aa5595a790935`。逐文件 SHA 及算法保存在新归档 `20261010-navigation-reentry/source-3.3.4-sha256.json`；集合算法为按路径排序的 `path<TAB>file-SHA256<LF>` 字符串再做 SHA-256。Git 换行规范化不改变源码树，验收加载文件时使用此逐文件清单。原归档的指纹保留，不覆盖历史证据。
 - 四个本轮临时 worktree 均已确认干净，`git cherry` 证明全部补丁已集成后移除。原始工作提交及临时 refs 保存在已验证的 `integrated-worktrees.bundle`；对应补丁等价证明亦在归档内。`work/perf-*` 与 `perf/runtime-stability` 已删除。
 - 最终全部 worktree 范围只剩 `D:\Projects\AITimeLine\chatgpt-conversation-timeline`，当前分支 `maintain/main`，无上游跟踪。正式/历史分支保留：`main`、`feature/grok-support`、`fix/chatgpt-marker-collapse-fallback`、`local/pr-version`、`main-local-backup-before-upstream-sync` 及归档基线。
-- `dist` 的 6 个既有安装包均与原归档 SHA-256 一致。没有生成新安装包、发布标签、PR 或推送；用户数据没有迁移或删除。最终 refs、worktree 清单及完整 Git bundle 另存私有归档。
+- `dist` 的 6 个既有安装包均与原归档 SHA-256 一致。初次性能收尾未生成新安装包；2026-10-10 用户验收反馈后授权本地生成 3.3.4，见下方打包记录。没有生成发布标签、PR 或推送，用户数据没有迁移或删除。最终 refs、worktree 清单及完整 Git bundle 另存私有归档。
+
+## 2026-10-10：验收反馈与本地打包
+
+用户反馈“验收没有发现问题”，授权打包。此反馈与已记录的自动化及 ChatGPT 前台专项验证分开记录，不补写未执行的逐站测试。
+
+- 打包源码提交：`02fcae94d25b8d8226b223d93866039f2f3cbdcc`，源码版本 3.3.4，包含 `ad24bc4` 跳转重入修正。打包前完整回归再次通过，日志位于 `D:\Projects\AITimeLine\git-backups\20261010-3.3.4-packaging\tests.log`。
+- 使用原有 `extension.pem` 签名，在隔离的临时目录生成 CRX3。签名验证、签名公钥与原密钥比对及扩展 ID 验证通过：`nbpleifolenlnghompfcheflncodlfoj`。
+- `dist/chatgpt-conversation-timeline-3.3.4.crx` SHA-256：`7df3a07356f109d51daacddc53054001f108af0f7e5f99074f11b19dc4c9131b`。
+- `dist/chatgpt-conversation-timeline-3.3.4.zip` SHA-256：`f3656f693c0659403f7b4256ed9e7a1b0b0b793a43e2b96618b102893a4a3a34`。
+- CRX 内嵌 ZIP 与独立 ZIP 均逐文件核对：24 个文件全部与当前 `extension` 目录一致，manifest 为 3.3.4，不含签名私钥、测试或文档。验证脚本及逐文件清单位于上述打包记录目录。
+- 仅新增本地安装包，旧安装包保持原样。未自动安装、创建发布标签、推送或发布；原浏览器加载配置未改变。
 
 ## 真实浏览器验收
 
