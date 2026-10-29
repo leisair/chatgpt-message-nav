@@ -71,7 +71,7 @@
       this.target = options.target || null;
       this.conversationUtils = options.conversationUtils || null;
       this.conversationId = cleanId(options.conversationId) || null;
-      this.retiredTurns = options.retiredTurns || new Set();
+      this.retiredTurns = options.retiredTurns || new WeakMap();
       this.eventFactory = typeof options.eventFactory === 'function'
         ? options.eventFactory
         : ((type, detail) => new CustomEvent(type, { detail }));
@@ -192,13 +192,23 @@
 
     getAllMountedTurns(root) {
       if (!root?.querySelectorAll) return [];
-      return Array.from(root.querySelectorAll(TURN_SELECTOR)).filter(turn => !this.retiredTurns.has(turn));
+      return Array.from(root.querySelectorAll(TURN_SELECTOR)).filter(turn => !this.isRetiredTurn(turn));
+    }
+
+    isRetiredTurn(turn) {
+      const previous = this.retiredTurns.get(turn);
+      if (!previous) return false;
+      if (previous.conversationId !== this.conversationId
+        && previous.turnId === getTurnIdFromElement(turn)) return true;
+      // A cached view may still be hidden when its route is restored. Wait
+      // for React to reveal it before using its root and scroll geometry.
+      return typeof turn.checkVisibility === 'function' && !turn.checkVisibility();
     }
 
     getFirstMountedTurn(root) {
       if (root?.querySelectorAll) return this.getAllMountedTurns(root)[0] || null;
       const turn = root?.querySelector?.(TURN_SELECTOR);
-      return turn && !this.retiredTurns.has(turn) ? turn : null;
+      return turn && !this.isRetiredTurn(turn) ? turn : null;
     }
 
     getFirstMountedUserTurn(root) {
@@ -242,7 +252,7 @@
       if (!root?.querySelector) return null;
       const escape = globalThis.CSS?.escape || (value => String(value).replace(/["\\]/g, '\\$&'));
       const turn = root.querySelector(`[data-turn-key="${escape(id)}"]`);
-      return turn && !this.retiredTurns.has(turn) ? turn : null;
+      return turn && !this.isRetiredTurn(turn) ? turn : null;
     }
 
     listen(type, handler) {

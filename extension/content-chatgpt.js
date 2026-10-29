@@ -5,7 +5,7 @@ const PageAdapterApi = globalThis.ChatGPTPageAdapter;
 const DiagnosticsApi = globalThis.ChatGPTTimelineDiagnostics;
 
 class TimelineManager {
-    constructor(retiredTurns = new Set()) {
+    constructor(retiredTurns = new WeakMap()) {
         this.destroyed = false;
         this.cancelMountedTurnWait = null;
         this.retiredTurns = retiredTurns;
@@ -2412,7 +2412,10 @@ class TimelineManager {
                 if (el) finish(el);
             });
             this.cancelMountedTurnWait = () => finish(null);
-            try { observer.observe(document.body, { childList: true, subtree: true }); } catch {}
+            try { observer.observe(document.body, {
+                childList: true, subtree: true, attributes: true,
+                attributeFilter: ['data-turn-key', 'hidden', 'style', 'class']
+            }); } catch {}
             // The first message may take more than five seconds to commit.
             // destroy() cancels this wait when the route or toggle changes.
         });
@@ -2587,7 +2590,7 @@ class TimelineManager {
 
 // --- Entry Point and SPA Navigation Handler ---
 let timelineManagerInstance = null;
-let retiredTurns = new Set();
+const retiredTurns = new WeakMap();
 let currentUrl = location.href;
 let initTimerId = null;            // cancellable delayed init
 let pageObserver = null;           // page-level MutationObserver (managed)
@@ -2693,10 +2696,16 @@ function handleUrlChange() {
         // Retire only DOM nodes owned by the old markers. The new first turn
         // can already be mounted before its final URL is assigned; reading all
         // mounted turns here would accidentally blacklist that new message.
-        // Local turn keys may also be reused by a different conversation.
-        retiredTurns = new Set([...retiredTurns,
-            ...timelineManagerInstance.markers.map(marker => marker.element)]
-            .filter(turn => turn?.isConnected));
+        // Remember ownership rather than permanently blacklisting a node:
+        // cached conversations return with the same nodes, and virtual lists
+        // can recycle an element under a new turn key. Weak keys do not retain
+        // unmounted conversation DOM for the lifetime of this tab.
+        for (const marker of timelineManagerInstance.markers) {
+            if (marker.element?.isConnected) retiredTurns.set(marker.element, {
+                conversationId: timelineManagerInstance.conversationId,
+                turnId: marker.id
+            });
+        }
         timelineManagerInstance.destroy();
         timelineManagerInstance = null;
         clearTimelineApi();

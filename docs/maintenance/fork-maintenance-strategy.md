@@ -158,3 +158,12 @@ maintain/main
 - Full automated suite and popup state checks passed before the version update; project validation passed again after synchronizing 3.3.5 metadata.
 - Packaged from `maintain/main`; source and version metadata are committed together for 3.3.5. No automatic installation or public release performed. Real-browser acceptance for this removal remains pending.
 - Packaging verification records were removed when the user deleted `git-backups`. Old packages were removed; the root `extension.crx` now matches the retained 3.3.5 package in `dist`. The signing key remains local and ignored by Git.
+
+## 2026-10-18 — 3.3.6
+
+- 修复多次切换对话后时间轴无法恢复：按对话归属和消息标识识别缓存及复用节点，并等待缓存视图恢复显示后初始化。
+- 新增缓存对话连续往返、延迟显示、路由变化前后节点复用的浏览器回归测试；完整自动化套件及 `git diff --check` 通过。
+- 用户反馈实际网页中连续切换多次对话，未再出现消息轴丢失。此反馈针对修复源码，生成的安装包尚未单独安装验证。
+- 本地包：`dist/chatgpt-conversation-timeline-3.3.6.crx` / `.zip`；两个包各含 22 个文件，逐文件与 `extension` 源码一致。
+- 沿用原密钥；CRX3 签名及扩展 ID `nbpleifolenlnghompfcheflncodlfoj` 验证通过。根目录 `extension.crx` 与新版 CRX 一致，SHA-256 为 `b0a8919c4322df92eb21a51f39236341d014d64a661a4b8234f7bd7d7030de2f`。
+- 本轮仅更新本地源码、版本及安装包，未提交或推送。
