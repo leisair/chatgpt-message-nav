@@ -1,3 +1,5 @@
+> 历史记录：本文描述拆分前的状态。当前范围与维护规则见 [平台拆分说明](../maintenance/project-split.md)。
+
 # ChatGPT Timeline Maintainability Design
 
 ## Context

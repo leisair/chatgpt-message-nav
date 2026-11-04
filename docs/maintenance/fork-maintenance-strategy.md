@@ -1,3 +1,5 @@
+> 历史记录：本文描述拆分前的状态。当前范围与维护规则见 [平台拆分说明](../maintenance/project-split.md)。
+
 # Fork Maintenance Strategy
 
 这份文档记录本 fork 的维护策略和产品方向。它面向维护者，不是用户安装说明。

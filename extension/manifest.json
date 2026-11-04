@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "ChatGPT Conversation Timeline",
-  "version": "3.3.8",
-  "description": "Adds a navigation timeline to your ChatGPT, Gemini, and Grok conversations for easy navigation.",
+  "name": "Message Navigator for ChatGPT",
+  "version": "3.3.9",
+  "description": "Message navigation, previews and stars for ChatGPT conversations. Includes text highlighting and annotations.",
   "action": {
     "default_popup": "popup.html",
-    "default_title": "会话时间轴"
+    "default_title": "ChatGPT 对话导航"
   },
   "permissions": [
     "storage"
@@ -47,28 +47,6 @@
       ],
       "world": "MAIN",
       "run_at": "document_start"
-    },
-    {
-      "matches": [
-        "https://gemini.google.com/*"
-      ],
-      "js": [
-        "content-gemini.js"
-      ],
-      "css": [
-        "styles-gemini.css"
-      ]
-    },
-    {
-      "matches": [
-        "https://grok.com/*"
-      ],
-      "js": [
-        "content-grok.js"
-      ],
-      "css": [
-        "styles-grok.css"
-      ]
     }
   ]
 }

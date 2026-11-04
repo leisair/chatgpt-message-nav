@@ -1,54 +1,51 @@
-<p align="center">
-  <img src="public/preview.png" alt="Plugin Preview">
-</p>
+# Message Navigator for ChatGPT
 
-# 🕰 ChatGPT Conversation Timeline Extension
+[简体中文](README.zh-CN.md)
 
-> 🇨🇳 查看中文版：[README.zh-CN.md](./README.zh-CN.md)
+A browser extension for navigating messages in **ChatGPT web conversations**.
+Message navigation with previews, current-position tracking, stars, light/dark themes, cancellable jumps, and text highlighting with editing, copying, erasing and a highlight list.
+Only ChatGPT is supported. The companion project is [grok-message-nav](https://github.com/leisair/grok-message-nav).
 
-An extension that adds an interactive timeline to your AI chat conversations. **Now supports ChatGPT, Google Gemini, and Grok!**
+## Install locally
 
-This extension adds an interactive timeline bar to your conversation pages, helping you quickly understand the structure of the dialogue and jump to any message with a single click.
+1. Download or clone this repository, or extract a ZIP produced by `npm run package`.
+2. Open `chrome://extensions/` (Chrome) or `edge://extensions/` (Edge).
+3. Enable Developer mode, choose **Load unpacked**, and select the repository's
+   `extension/` directory, or the extracted package directory containing `manifest.json`.
+4. Disable the old multi-platform extension on ChatGPT to avoid duplicate navigation bars.
 
----
+This independently maintained version has not been submitted to an extension store.
+The upstream store listing does not install this version.
 
-## ✨ Features
+## Existing data and settings
 
-- **🌐 Multi-Platform Support**: Works seamlessly on **ChatGPT**, **Google Gemini**, and **Grok**.
-- **📍 Clickable Markers**: Instantly jump to any point in the conversation via clickable markers for each user message.
-- **⭐ Star Messages**: Long-press a message to star it, and see it highlighted on the timeline. Stars are saved locally and persist across sessions.
-- **🌗 Auto-Theming**: Automatically adapts to the light/dark theme of each platform.
-- **⚙️ Full Control**: A simple popup menu allows you to enable or disable the timeline globally or for each site individually.
+Existing ChatGPT stars and highlights retain their original website-local storage keys and formats.
+Use the same browser profile and website origin; do not clear website data.
+A different extension ID has separate extension settings: reapply your enable/disable
+preferences in the popup. No automatic settings migration is included.
 
----
+## Development
 
-## 🧩 How to Install (Chrome / Edge)
+Node.js 22+, PowerShell 7 (`pwsh`), and Playwright Chromium are required.
 
-### ✅ Recommended: Install from Chrome Web Store
+```sh
+npm ci
+npx playwright install chromium
+npm test
+npm run package
+# Optional signed CRX; keep the PEM private and reuse it for future updates:
+npm run package -- --key /absolute/path/to/private-key.pem
+```
 
-👉 [Install from Chrome Web Store](https://chromewebstore.google.com/detail/ickndngbbabdllekmflaaogkpmnloalg?utm_source=item-share-cb)
+The package command produces a ZIP and a SHA-256/file-manifest report in `dist/`;
+with `--key` it also produces and verifies a CRX3 signature and extension ID.
+Tests use isolated headless fixtures, without accessing a signed-in browser.
+Ordinary pushes run CI; release publishing requires a separate explicit action.
 
----
+## Origin and maintenance
 
-### 🛠 Manual Installation (Get new features faster)
-
-This method allows you to use the latest version immediately, without waiting for the Chrome Web Store review process.
-
-1. Download this repository and locate the `extension/` folder.
-2. In your browser, go to: `chrome://extensions/`
-3. Enable “Developer Mode” (top right).
-4. Click **“Load unpacked”**.
-5. Select the `extension/` folder to install.
-
-> After installation, open any ChatGPT, Gemini, or Grok conversation and the timeline will appear on the right.
-
-## 🙏 Acknowledgement
-
-Inspired by the clean and efficient timeline navigation interface from **Google AI Studio**.  
-We aim to bring the same intuitive experience to more AI chat platforms.
-
----
-
-## 📄 License
-
-This project is open-sourced under the [MIT License](LICENSE).
+Based on [Reborn14/chatgpt-conversation-timeline](https://github.com/Reborn14/chatgpt-conversation-timeline).
+See [split and migration notes](docs/maintenance/project-split.md) for source provenance,
+the preserved data formats and cross-project synchronization policy.
+Maintained independently; not affiliated with OpenAI.
+Licensed under [MIT](LICENSE); original copyright is retained.
