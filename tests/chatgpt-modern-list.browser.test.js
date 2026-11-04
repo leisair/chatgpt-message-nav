@@ -118,9 +118,13 @@ async function main() {
     assert.equal(await page.evaluate(()=>ChatGPTTimelineAPI.getState().activeTurnId),'u3');
 
     await page.evaluate(()=>{fixture.failNextReveal();ChatGPTTimelineAPI.jumpToTurn('u1');});
-    await page.waitForFunction(()=>ChatGPTTimelineAPI.getDiagnostics().some(e=>e.state==='failed'));
-    assert.equal(await page.evaluate(()=>ChatGPTTimelineAPI.getState().activeTurnId),'u3','native reveal failures restore the previous active marker');
+    await page.waitForFunction(()=>ChatGPTTimelineAPI.getDiagnostics().some(e=>e.event==='progressive-reveal-start'));
     assert.equal(await page.evaluate(()=>fixture.pending()),null);
+    assert.equal(await page.evaluate(()=>ChatGPTTimelineAPI.getState().activeTurnId),'u1',
+      'native reveal failures retain the requested target while the fallback searches');
+    await page.evaluate(()=>document.dispatchEvent(new WheelEvent('wheel',{bubbles:true,deltaY:20})));
+    assert.equal(await page.evaluate(()=>timelineManagerInstance.navigationController.getCurrent()),null,
+      'manual input cancels the fallback after a native exception');
 
     await page.evaluate(()=>{
       fixture.entries.push({turnKey:'u6',turn:{items:[{type:'user-message',message:'Question 6'}]}});

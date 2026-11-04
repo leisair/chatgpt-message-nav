@@ -51,6 +51,22 @@ html.dark, body.dark, html[data-theme="dark"], [data-theme="dark"], [data-color-
     --timeline-bar-bg: rgba(50, 50, 50, 0.8);
 }
 
+.timeline-navigation-status {
+    position: fixed;
+    right: 52px;
+    bottom: 28px;
+    z-index: 2147483646;
+    max-width: min(320px, calc(100vw - 76px));
+    padding: 10px 14px;
+    border: 1px solid var(--timeline-tooltip-border);
+    border-radius: 10px;
+    background: var(--timeline-tooltip-bg);
+    color: var(--timeline-tooltip-text);
+    box-shadow: var(--timeline-tooltip-shadow);
+    font: 13px/1.5 system-ui, sans-serif;
+    pointer-events: none;
+}
+
 .chatgpt-timeline-bar {
     position: fixed;
     top: 60px; /* Position below the main header */

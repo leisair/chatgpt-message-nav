@@ -8,7 +8,7 @@
   const ALLOWED_TRANSITIONS = Object.freeze({
     revealing: new Set(['ready', 'cancelled', 'failed']),
     ready: new Set(['animating', 'cancelled', 'failed']),
-    animating: new Set(['completed', 'cancelled', 'failed'])
+    animating: new Set(['revealing', 'completed', 'cancelled', 'failed'])
   });
 
   function cleanId(value) {
@@ -97,6 +97,12 @@
       return this.transition(candidate, 'animating', patch);
     }
 
+    returnToReveal(candidate, patch) {
+      if (!this.isCurrent(candidate) || this.current.state !== 'animating') return null;
+      this.stopAnimation();
+      return this.transition(candidate, 'revealing', patch);
+    }
+
     complete(candidate, patch) {
       return this.transition(candidate, 'completed', patch);
     }
@@ -148,6 +154,9 @@
       const frame = currentTime => {
         if (!this.isCurrent(session) || session.state !== 'animating') return;
         if (typeof options.isValid === 'function' && !options.isValid(session)) {
+          if (options.onInvalid?.(session) === true
+            && this.isCurrent(session) && session.state === 'revealing') return;
+          if (!this.isCurrent(session)) return;
           const failed = this.fail(session, 'animation-owner-invalid');
           options.onFailure?.(failed);
           return;

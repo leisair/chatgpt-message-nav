@@ -45,6 +45,7 @@ class TimelineManager {
         this.pendingVirtualJumpId = null;
         this.virtualJumpSession = null;
         this.virtualJumpTimers = new Set();
+        this.navigationStatusTimer = null;
         this.timelineUiFreeze = null;
         this.timelineUiFreezeTimer = null;
         this.onManualVirtualScrollIntent = null;
@@ -312,8 +313,27 @@ class TimelineManager {
             summary: this.normalizeText(turn?.summary || '')
         })).filter(turn => turn.id);
         if (!turns.length) return;
-        this.cancelSmoothScroll();
-        this.cancelVirtualJump({ reason: 'conversation-index-changed' });
+        const navigation = this.navigationController.getCurrent();
+        const nextOrder = new Map(turns.map((turn, index) => [turn.id, index]));
+        let previousIndex = -1;
+        // Revealing history can refresh summaries or expand the same branch.
+        // That refresh belongs to the current jump; cancelling it here releases
+        // the native key before the target can finish mounting/animating.
+        const preservesNavigation = navigation?.conversationId === conversationId
+            && nextOrder.has(navigation.targetId)
+            && this.markers.length > 0
+            && this.markers.every(marker => {
+                const index = nextOrder.get(marker.id);
+                if (index === undefined || index <= previousIndex) return false;
+                previousIndex = index;
+                return true;
+            });
+        if (preservesNavigation) {
+            navigation.targetIndex = nextOrder.get(navigation.targetId);
+        } else {
+            this.cancelSmoothScroll();
+            this.cancelVirtualJump({ reason: 'conversation-index-changed' });
+        }
         this.completeConversationTurns = turns;
         this.diagnostics.record('conversation-index', {
             conversationId,
@@ -929,6 +949,8 @@ class TimelineManager {
         if (!targetId || !this.conversationContainer) return null;
         const markerElement = this.markerMap.get(targetId)?.element;
         const turnElement = markerElement?.isConnected
+            && this.pageAdapter.getTurnIdFromElement(markerElement) === targetId
+            && this.conversationContainer.contains(markerElement)
             ? markerElement
             : this.pageAdapter.getMountedTurn(this.conversationContainer, targetId);
         const targetElement = this.resolveTurnScrollAnchor(turnElement);
@@ -1171,6 +1193,30 @@ class TimelineManager {
         return timer;
     }
 
+    setNavigationStatus(message = '', session = null, hideAfter = 0) {
+        if (this.navigationStatusTimer !== null) {
+            clearTimeout(this.navigationStatusTimer);
+            this.navigationStatusTimer = null;
+        }
+        if (message && !this.ui.navigationStatus) {
+            const status = document.createElement('div');
+            status.className = 'timeline-navigation-status';
+            status.setAttribute('role', 'status');
+            status.setAttribute('aria-live', 'polite');
+            document.body.append(status);
+            this.ui.navigationStatus = status;
+        }
+        if (this.ui.navigationStatus) {
+            this.ui.navigationStatus.textContent = message;
+            this.ui.navigationStatus.hidden = !message;
+        }
+        if (session && message) this.ui.timelineBar?.setAttribute('aria-busy', 'true');
+        else this.ui.timelineBar?.removeAttribute('aria-busy');
+        if (message && hideAfter > 0) {
+            this.navigationStatusTimer = setTimeout(() => this.setNavigationStatus(), hideAfter);
+        }
+    }
+
     clearVirtualJumpPreparation(session) {
         this.stopVirtualJumpScrollGuard(session);
         if (session?.settleRafId != null) {
@@ -1194,6 +1240,7 @@ class TimelineManager {
 
     cancelVirtualJump(options = {}) {
         const session = this.virtualJumpSession;
+        this.setNavigationStatus();
         this.clearVirtualJumpPreparation(session);
         if (session && this.navigationController.isCurrent(session)) {
             if (options.outcome === 'failed') {
@@ -1281,6 +1328,7 @@ class TimelineManager {
         // not a reason to leave the user's selection looking unresponsive.
         this.lockActiveTurnForNavigation(session);
         this.freezeTimelineUi(session);
+        this.setNavigationStatus('正在定位消息…', session);
         // Disable browser anchoring before React changes the virtual-list
         // placeholders.  This is deliberately earlier than the animation.
         this.lockScrollAnchoring();
@@ -1353,6 +1401,8 @@ class TimelineManager {
     handleVirtualJumpResult(detail) {
         const session = this.virtualJumpSession;
         if (!ConversationUtils?.isMatchingJumpResult?.(session, detail) || !this.isPendingVirtualReveal(session)) return;
+        // Replies from the abandoned native request cannot take ownership back.
+        if (session.progressive) return;
         this.diagnostics.record('reveal-result', {
             conversationId: detail?.conversationId || this.conversationId,
             requestId: detail?.requestId,
@@ -1382,8 +1432,113 @@ class TimelineManager {
 
     failVirtualReveal(session, reason = 'reveal-timeout') {
         if (!this.isPendingVirtualReveal(session) || this.completePendingVirtualJump()) return;
+        if (!session.progressive && this.startProgressiveVirtualReveal(session, reason)) return;
         session.failureReason = reason;
         this.abortVirtualJump(session);
+    }
+
+    startProgressiveVirtualReveal(session, reason) {
+        const container = this.scrollContainer;
+        if (!container || container.clientHeight <= 0 || !this.isPendingVirtualReveal(session)) return false;
+        // Release only the failed page request. The extension keeps the same
+        // navigation owner, selected target, cancellation hooks and UI freeze.
+        for (const timer of this.virtualJumpTimers) clearTimeout(timer);
+        this.virtualJumpTimers.clear();
+        this.stopVirtualJumpScrollGuard(session);
+        session.guardContainer = null;
+        this.pageAdapter.cancelReveal(session.requestId);
+        session.progressive = true;
+        session.strategy = 'progressive-scroll';
+        session.progressiveDeadline = Date.now() + 45000;
+        session.progressiveProgressAt = Date.now();
+        session.progressiveSignature = '';
+        this.diagnostics.record('progressive-reveal-start', {
+            conversationId: session.conversationId, requestId: session.requestId,
+            targetId: session.targetId, targetIndex: session.targetIndex,
+            strategy: session.strategy, reason
+        });
+        const advance = () => {
+            if (!this.isPendingVirtualReveal(session) || session.completing) return;
+            if (this.destroyed || this.conversationId !== this.extractConversationIdFromPath(location.pathname)) return;
+            if (this.scrollContainer !== container) {
+                session.failureReason = 'scroll-container-changed';
+                this.abortVirtualJump(session);
+                return;
+            }
+            if (this.completePendingVirtualJump()) return;
+            const mounted = this.pageAdapter.getMountedUserTurns(this.conversationContainer);
+            const order = new Map(this.markers.map((marker, index) => [marker.id, index]));
+            const targetIndex = order.get(session.targetId);
+            const focus = container.getBoundingClientRect().top + this.getScrollFocusOffset();
+            let nearest = null;
+            const ids = [];
+            for (const turn of mounted) {
+                const id = this.pageAdapter.getTurnIdFromElement(turn);
+                const index = order.get(id);
+                if (index === undefined) continue;
+                ids.push(id);
+                const rect = turn.getBoundingClientRect();
+                const distance = Math.max(rect.top - focus, focus - rect.bottom, 0);
+                if (!nearest || distance < nearest.distance) nearest = { index, distance };
+            }
+            if (targetIndex === undefined) {
+                session.failureReason = 'target-removed-from-index';
+                this.abortVirtualJump(session);
+                return;
+            }
+            if (nearest) session.progressiveDirection = targetIndex < nearest.index ? -1 : 1;
+            const liveTarget = this.resolvePendingJumpTarget({ targetId: session.targetId })?.targetElement;
+            const targetDelta = liveTarget?.getClientRects().length
+                ? this.getTargetScrollTop(liveTarget) - container.scrollTop : NaN;
+            if (Number.isFinite(targetDelta) && Math.abs(targetDelta) > 1) {
+                // The viewport can already be inside a long answer belonging
+                // to the target turn, with its user bubble above the screen.
+                session.progressiveDirection = Math.sign(targetDelta);
+            }
+            const signature = `${container.scrollTop}:${container.scrollHeight}:${ids.join(',')}`;
+            if (signature !== session.progressiveSignature) {
+                session.progressiveSignature = signature;
+                session.progressiveProgressAt = Date.now();
+            }
+            if (Date.now() >= session.progressiveDeadline
+                || Date.now() - session.progressiveProgressAt >= 6000) {
+                session.failureReason = Date.now() >= session.progressiveDeadline
+                    ? 'progressive-reveal-timeout' : 'progressive-history-stalled';
+                this.abortVirtualJump(session);
+                return;
+            }
+            if (session.progressiveDirection) {
+                // Move through real viewports so the site's own history loader
+                // and virtualizer run. Never claim success at an estimated offset.
+                const step = Math.max(160, container.clientHeight * 0.8);
+                const distance = Number.isFinite(targetDelta) ? Math.min(step, Math.abs(targetDelta)) : step;
+                container.scrollTop += session.progressiveDirection * distance;
+            }
+            this.scheduleVirtualJumpTimer(advance, 120);
+        };
+        this.scheduleVirtualJumpTimer(advance, 0);
+        return true;
+    }
+
+    resumeRevealAfterTargetRecycle(session, container) {
+        if (this.destroyed || this.scrollContainer !== container || container.clientHeight <= 0
+            || !this.isCurrentVirtualJump(session) || this.virtualJumpSession !== session
+            || !this.markerMap.has(session.targetId) || (session.revealRetries || 0) >= 1) return false;
+        // Virtualizers may release a temporarily pinned target as scrolling
+        // starts. Keep this click's owner and continue from the current viewport.
+        this.navigationController.returnToReveal(session, { strategy: 'progressive-scroll' });
+        session.revealRetries = (session.revealRetries || 0) + 1;
+        session.completing = false;
+        session.handoffStarted = false;
+        session.guardContainer = null;
+        // Transfer the animation's existing anchoring lock to reveal cleanup.
+        session.anchoringLocked = true;
+        this.pendingVirtualJumpId = session.targetId;
+        this.isScrolling = false;
+        this.suppressActiveUntil = Number.POSITIVE_INFINITY;
+        this.freezeTimelineUi(session);
+        this.setNavigationStatus('正在定位消息…', session);
+        return this.startProgressiveVirtualReveal(session, 'animation-target-recycled');
     }
 
     handleVirtualJumpStabilized(detail) {
@@ -1433,6 +1588,7 @@ class TimelineManager {
             timelineTargetRatio: this.markerMap.get(targetId)?.baseN ?? this.markerMap.get(targetId)?.n ?? 0,
             onComplete: () => {
                 if (this.virtualJumpSession !== session) return;
+                this.setNavigationStatus();
                 this.virtualJumpSession = null;
                 this.suppressActiveUntil = 0;
                 this.releaseTimelineUiFreeze(session);
@@ -1453,14 +1609,14 @@ class TimelineManager {
             scrollTop: this.scrollContainer?.scrollTop,
             scrollHeight: this.scrollContainer?.scrollHeight
         });
-        // A failed virtual request must be inert.  Guessing a proportional
-        // offset is indistinguishable from the scrollbar flash we are fixing.
+        // A failed search must never claim success at an estimated offset.
         if (this.activeTurnId === session.targetId && session.previousActiveId) {
             this.activeTurnId = session.previousActiveId;
             this.pendingActiveId = null;
             this.updateActiveDotUI();
         }
         this.cancelVirtualJump({ outcome: 'failed', reason: session.failureReason || 'target-not-mounted' });
+        this.setNavigationStatus('未能定位这条消息，请刷新页面后重试', null, 4000);
         this.scheduleScrollSync();
     }
 
@@ -1527,6 +1683,14 @@ class TimelineManager {
         const targetId = String(this.pendingVirtualJumpId || '').trim();
         const resolved = this.resolvePendingJumpTarget({ targetId });
         if (!resolved?.targetElement) return false;
+        if (session.progressive) {
+            const rect = resolved.targetElement.getBoundingClientRect();
+            const viewport = this.scrollContainer.getBoundingClientRect();
+            // A retained, off-screen row is not proof that scrolling has
+            // brought the target into the virtualizer's actual render window.
+            if (rect.width <= 0 || rect.height <= 0 || rect.bottom < viewport.top
+                || rect.top > viewport.top + this.scrollContainer.clientHeight) return false;
+        }
         if (!session || session.completing) return true;
         if (session.state === 'revealing') this.navigationController.markReady(session);
         session.completing = true;
@@ -1574,6 +1738,14 @@ class TimelineManager {
         this.lockActiveTurnForNavigation(navigationSession);
         this.lockScrollAnchoring();
         const container = this.scrollContainer;
+        const resolveAnimationTarget = () => {
+            // A virtual row or just its user bubble can be replaced while
+            // scrolling. The turn ID owns navigation, not the first DOM node.
+            targetElement = this.resolvePendingJumpTarget({
+                targetId: navigationSession.targetId
+            })?.targetElement || null;
+            return targetElement;
+        };
         const nowBase = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
         this.suppressActiveUntil = nowBase + duration + 1800;
         const timelineTrack = options.syncTimelineCursor ? this.ui.track : null;
@@ -1622,8 +1794,10 @@ class TimelineManager {
         const started = this.navigationController.animate(navigationSession, {
             duration,
             readStart: () => Number(container?.scrollTop),
-            readTarget: () => this.scrollContainer === container ? this.getTargetScrollTop(targetElement) : NaN,
-            isValid: () => this.scrollContainer === container && targetElement?.isConnected,
+            readTarget: () => this.scrollContainer === container
+                ? this.getTargetScrollTop(resolveAnimationTarget()) : NaN,
+            isValid: () => this.scrollContainer === container && !!resolveAnimationTarget()?.isConnected,
+            onInvalid: session => this.resumeRevealAfterTargetRecycle(session, container),
             write: (position, progress) => {
                 if (this.scrollContainer !== container) return;
                 this.isScrolling = true;
@@ -2488,6 +2662,7 @@ class TimelineManager {
         this.cancelInitialJumpReadinessWatch();
         try { this.ui.timelineBar?.remove(); } catch {}
         try { this.ui.tooltip?.remove(); } catch {}
+        try { this.ui.navigationStatus?.remove(); } catch {}
         try { this.measureEl?.remove(); } catch {}
         // Ensure external left slider is fully removed and not intercepting pointer events
         try {

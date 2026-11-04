@@ -178,6 +178,32 @@ run('complete snapshots are normalized, deduplicated, and revisioned atomically'
   assert.equal(unchanged.snapshot.revision, first.snapshot.revision);
 });
 
+run('partial loaded windows cannot shrink a complete same-branch index', () => {
+  const { adapter } = createAdapter();
+  adapter.acceptConversationIndex({ conversationId: 'abc-123', complete: true,
+    turns: ['u1', 'u2', 'u3', 'u4'].map(id => ({ id, summary: id })) });
+  const refreshed = adapter.acceptConversationIndex({ conversationId: 'abc-123', complete: false,
+    turns: [{ id: 'u3', summary: 'updated' }, { id: 'u4', summary: '' }] });
+  assert.deepEqual(refreshed.snapshot.turns.map(turn => turn.id), ['u1', 'u2', 'u3', 'u4']);
+  assert.equal(refreshed.snapshot.turns[2].summary, 'updated');
+  assert.equal(refreshed.snapshot.turns[3].summary, 'u4');
+  assert.equal(refreshed.snapshot.complete, true);
+
+  const branch = adapter.acceptConversationIndex({ conversationId: 'abc-123', complete: false,
+    turns: [{ id: 'u1', summary: 'one' }, { id: 'other-branch', summary: 'changed branch' }] });
+  assert.deepEqual(branch.snapshot.turns.map(turn => turn.id), ['u1', 'other-branch']);
+  assert.equal(branch.snapshot.complete, false, 'a new branch cannot inherit the old complete index');
+});
+
+run('index completeness upgrades even when message metadata is unchanged', () => {
+  const { adapter } = createAdapter();
+  const detail = { conversationId: 'abc-123', turns: [{id:'u1',summary:'one'}] };
+  adapter.acceptConversationIndex(detail);
+  const upgraded = adapter.acceptConversationIndex({...detail, complete:true});
+  assert.equal(upgraded.changed, true);
+  assert.equal(upgraded.snapshot.complete, true);
+});
+
 run('snapshots and bridge results from another conversation are ignored', () => {
   const { adapter, target } = createAdapter();
   let snapshots = 0;

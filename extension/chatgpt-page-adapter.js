@@ -93,7 +93,7 @@
       const conversationId = cleanId(detail.conversationId);
       if (!conversationId || conversationId !== this.conversationId || !Array.isArray(detail.turns)) return null;
       const seen = new Set();
-      const turns = [];
+      let turns = [];
       for (const turn of detail.turns) {
         const id = cleanId(turn?.id);
         if (!id || seen.has(id)) continue;
@@ -105,13 +105,34 @@
         });
       }
       if (!turns.length) return null;
+      let complete = detail.complete === true;
+      if (this.snapshot?.complete && !complete) {
+        const previousOrder = new Map(this.snapshot.turns.map((turn, index) => [turn.id, index]));
+        let lastIndex = -1;
+        const isLoadedWindow = turns.every(turn => {
+          const index = previousOrder.get(turn.id);
+          if (index === undefined || index <= lastIndex) return false;
+          lastIndex = index;
+          return true;
+        });
+        if (isLoadedWindow) {
+          // A partial native history window is not a new branch snapshot.
+          // Retain the complete directory while its DOM window moves.
+          const summaries = new Map(turns.filter(turn => turn.summary).map(turn => [turn.id, turn.summary]));
+          turns = this.snapshot.turns.map(turn => ({ ...turn,
+            summary: summaries.get(turn.id) || turn.summary }));
+          complete = true;
+        }
+      }
       const unchanged = this.snapshot?.turns?.length === turns.length
+        && this.snapshot.complete === complete
         && turns.every((turn, index) => this.snapshot.turns[index]?.id === turn.id
           && this.snapshot.turns[index]?.summary === turn.summary);
       if (unchanged) return { changed: false, snapshot: this.snapshot };
       this.snapshot = {
         conversationId,
         revision: ++this.revision,
+        complete,
         turns
       };
       return { changed: true, snapshot: this.snapshot };

@@ -201,6 +201,36 @@ run('the controller owns one animation from ready through completion', () => {
   assert.equal(scheduler.size(), 0);
 });
 
+run('a recycled target returns the same owner to reveal and resumes exactly once', () => {
+  const scheduler = createFrameScheduler();
+  const writes = [];
+  const transitions = [];
+  const controller = new NavigationSessionController({
+    requestFrame: callback => scheduler.request(callback),
+    cancelFrame: id => scheduler.cancel(id),
+    onTransition: event => transitions.push(event.state)
+  });
+  const { session } = controller.start({conversationId:'conversation-1',targetId:'turn-2',targetIndex:1});
+  let valid = true;
+  controller.animate(session, {duration:600,readStart:()=>1000,readTarget:()=>100,
+    write:position=>writes.push(position),isValid:()=>valid,
+    onInvalid:current=>!!controller.returnToReveal(current,{strategy:'progressive-scroll'})});
+  scheduler.step(0);
+  valid = false;
+  scheduler.step(100);
+  assert.equal(controller.getCurrent(), session);
+  assert.equal(session.state, 'revealing');
+  assert.equal(scheduler.size(), 0, 'the old animation cannot keep writing while history reloads');
+  assert.deepEqual(writes, [1000]);
+  controller.animate(session, {duration:200,readStart:()=>1000,readTarget:()=>100,
+    write:position=>writes.push(position)});
+  scheduler.step(200);
+  scheduler.step(400);
+  assert.deepEqual(transitions, ['revealing','ready','animating','revealing','ready','animating','completed']);
+  assert.equal(writes.at(-1), 100);
+  assert.equal(controller.getCurrent(), null);
+});
+
 run('cancelling an animation removes its pending frame and prevents completion', () => {
   const scheduler = createFrameScheduler();
   const controller = new NavigationSessionController({

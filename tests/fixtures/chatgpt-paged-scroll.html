@@ -1,0 +1,110 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Paged conversation fixture</title>
+<style>
+html,body{margin:0;height:100%}
+#scroll-root{height:600px;overflow-y:auto;position:relative;display:flex;flex-direction:column}
+#scroll-root.reverse{flex-direction:column-reverse}
+main{position:relative;flex-shrink:0;width:100%}
+[data-turn-key]{position:absolute;left:80px;width:640px;height:380px}
+[data-user-message-bubble]{padding:18px}
+</style></head><body>
+<div id="scroll-root"><main data-thread-user-message-navigation-content></main></div>
+<script>
+(() => {
+  const reverse = new URL(location.href).searchParams.has('reverse');
+  const scroller = document.querySelector('#scroll-root');
+  const root = document.querySelector('main');
+  const total = 42;
+  const height = 400;
+  let start = total - 6;
+  let end = total;
+  let loading = false;
+  let rendered = '';
+  let loadTimer = null;
+  if (reverse) scroller.classList.add('reverse');
+  function logicalTop() {
+    return reverse ? root.offsetHeight - scroller.clientHeight + scroller.scrollTop : scroller.scrollTop;
+  }
+  function render() {
+    root.style.height = `${(end - start) * height + 800}px`;
+    const local = Math.max(0, Math.floor(logicalTop() / height) - 2);
+    const first = Math.max(start, Math.min(end - 6, start + local));
+    const key = `${first}:${start}:${end}`;
+    if (key === rendered) return;
+    rendered = key;
+    root.replaceChildren(...Array.from({length:Math.min(6,end-start)}, (_, index) => {
+      const position = first + index;
+      const turn = document.createElement('article');
+      turn.dataset.turnKey = `u${position + 1}`;
+      turn.style.top = `${80 + (position - start) * height}px`;
+      const bubble = document.createElement('div');
+      bubble.dataset.userMessageBubble = 'true';
+      bubble.textContent = `Question ${position + 1}`;
+      turn.append(bubble);
+      return turn;
+    }));
+    if (window.fixture) {
+      const turns = [...root.querySelectorAll('[data-turn-key]')].map(turn => ({
+        id:turn.dataset.turnKey, summary:turn.querySelector('[data-user-message-bubble]').textContent
+      }));
+      document.dispatchEvent(new CustomEvent('timeline-conversation-index', {
+        detail:{conversationId:'paged-fixture',complete:false,turns}
+      }));
+    }
+  }
+  function onScroll() {
+    if (fixture.retainedTurn) {
+      fixture.retainedTurn.remove();
+      fixture.retainedTurn = null;
+    }
+    render();
+    if (loading || fixture.blockHistory) return;
+    const top = logicalTop();
+    const up = top <= 80 && start > 0;
+    const down = top + scroller.clientHeight >= root.offsetHeight - 80 && end < total;
+    if (!up && !down) return;
+    loading = true;
+    loadTimer = setTimeout(() => {
+      const oldTop = scroller.scrollTop;
+      if (up) start = Math.max(0, start - 6);
+      else end = Math.min(total, end + 6);
+      render();
+      if (!reverse && up) scroller.scrollTop = oldTop + 6 * height;
+      else if (reverse && down) scroller.scrollTop = oldTop - 6 * height;
+      fixture.historyLoads++;
+      loading = false;
+      render();
+    }, 90);
+  }
+  window.fixture = {
+    historyLoads: 0,
+    blockHistory: false,
+    turns: Array.from({length:total}, (_, index) => ({id:`u${index + 1}`,summary:`Question ${index + 1}`})),
+    retainLatestUntilScroll() { fixture.retainTurnUntilScroll(`u${total}`); },
+    retainTurnUntilScroll(id) {
+      const turn = document.createElement('article');
+      turn.dataset.turnKey = id;
+      turn.style.top = `${80 + (Number(id.slice(1)) - 1 - start) * height}px`;
+      const bubble = document.createElement('div');
+      bubble.dataset.userMessageBubble = 'true';
+      bubble.textContent = `Question ${id.slice(1)}`;
+      turn.append(bubble); root.append(turn);
+      fixture.retainedTurn = turn;
+    },
+    resetToBottom() {
+      clearTimeout(loadTimer); loading = false; start = total - 6; end = total;
+      rendered = ''; render();
+      scroller.scrollTop = reverse ? 0 : root.offsetHeight;
+      render();
+    },
+    resetToTop() {
+      clearTimeout(loadTimer); loading = false; start = 0; end = 6;
+      rendered = ''; render();
+      scroller.scrollTop = reverse ? -root.offsetHeight : 0;
+      render();
+    }
+  };
+  fixture.resetToBottom();
+  scroller.addEventListener('scroll', onScroll);
+})();
+</script></body></html>

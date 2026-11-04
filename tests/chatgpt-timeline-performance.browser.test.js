@@ -193,13 +193,20 @@ async function main() {
       const parent = target.parentNode;
       const next = target.nextSibling;
       manager.smoothScrollTo(target, 600, { targetId: marker.id });
+      const requestId = manager.navigationController.getCurrent().requestId;
       target.remove();
       await new Promise(resolve => setTimeout(resolve, 70));
-      const canceled = !manager.isScrolling && manager.navigationController.getCurrent() === null;
+      const paused = !manager.isScrolling
+        && manager.navigationController.getCurrent()?.requestId === requestId
+        && manager.navigationController.getCurrent()?.state === 'revealing';
       parent.insertBefore(target, next);
-      return canceled;
+      document.dispatchEvent(new WheelEvent('wheel', {deltaY:20,bubbles:true}));
+      return { paused, canceled:manager.navigationController.getCurrent() === null,
+        timers:manager.virtualJumpTimers.size };
     });
-    assert.equal(removedTarget, true, 'target removal ends a mounted ChatGPT animation');
+    assert.equal(removedTarget.paused, true, 'target removal pauses the animation and resumes reveal under the same request');
+    assert.equal(removedTarget.canceled, true, 'manual input can cancel the resumed reveal immediately');
+    assert.equal(removedTarget.timers, 0);
     const stopped = await page.evaluate(async () => {
       const manager = timelineManagerInstance;
       manager.scheduleConversationIndex();
