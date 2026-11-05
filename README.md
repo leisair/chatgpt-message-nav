@@ -1,14 +1,25 @@
-# Message Navigator for ChatGPT
+# Message Navigator for ChatGPT · ChatGPT 对话导航
 
-[简体中文](README.zh-CN.md)
+**English** | [**简体中文**](README.zh-CN.md)
+
+为 ChatGPT 网页长对话提供消息导航、预览、星标和高亮标注。[阅读完整中文说明与安装步骤 →](README.zh-CN.md)
 
 A browser extension for navigating messages in **ChatGPT web conversations**.
-Message navigation with previews, current-position tracking, stars, light/dark themes, cancellable jumps, and text highlighting with editing, copying, erasing and a highlight list.
+Find earlier questions, follow your reading position, and annotate important passages in long conversations.
 Only ChatGPT is supported. The companion project is [grok-message-nav](https://github.com/leisair/grok-message-nav).
+
+## Features
+
+- **Message navigation:** jump to a question from the navigation bar beside the conversation.
+- **Previews and position tracking:** preview a question on hover and follow your current reading position.
+- **Stars:** mark important questions so they are easier to find again.
+- **Text highlights:** highlight text in ChatGPT replies, change its color, copy or erase it, and review the highlight list.
+- **Reading controls:** light/dark themes, cancellable jumps, and a popup to control the extension and highlighting.
 
 ## Install locally
 
 1. Download or clone this repository, or extract a ZIP produced by `npm run package`.
+   For GitHub's source ZIP, use **Code → Download ZIP**, then extract it first.
 2. Open `chrome://extensions/` (Chrome) or `edge://extensions/` (Edge).
 3. Enable Developer mode, choose **Load unpacked**, and select the repository's
    `extension/` directory, or the extracted package directory containing `manifest.json`.
@@ -16,6 +27,13 @@ Only ChatGPT is supported. The companion project is [grok-message-nav](https://g
 
 This independently maintained version has not been submitted to an extension store.
 The upstream store listing does not install this version.
+
+## Usage
+
+1. Open a ChatGPT conversation. Click a node on the navigation bar to jump to its question; hover over it to preview the text.
+2. Long-press a node to add or remove a star.
+3. Select text in a ChatGPT reply and choose a highlight color from the selection toolbar. Click an existing highlight to edit, copy or erase it.
+4. Use the highlight-list button to review your annotations. The extension popup provides the main enable switch and a separate highlighting switch.
 
 ## Existing data and settings
 
@@ -49,3 +67,9 @@ See [split and migration notes](docs/maintenance/project-split.md) for source pr
 the preserved data formats and cross-project synchronization policy.
 Maintained independently; not affiliated with OpenAI.
 Licensed under [MIT](LICENSE); original copyright is retained.
+
+## Feedback
+
+Report problems or suggestions in [Issues](https://github.com/leisair/chatgpt-message-nav/issues).
+For navigation problems, include your browser version, extension version, steps to reproduce,
+and whether the conversation is long or uses a branch. Remove private conversation content from screenshots and logs before sharing.
