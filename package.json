@@ -1,6 +1,6 @@
 {
   "name": "chatgpt-message-nav",
-  "version": "3.3.9",
+  "version": "3.3.10",
   "private": true,
   "description": "Development, tests and packaging for Message Navigator for ChatGPT.",
   "scripts": {

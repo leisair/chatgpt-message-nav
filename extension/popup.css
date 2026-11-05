@@ -43,7 +43,7 @@ body.boot .switch::after { transition: none !important; }
 .provider-left { display:flex; align-items:center; gap:10px; }
 .provider-icon { width: 18px; height:18px; color: var(--text); }
 .provider-name { font-size: 14px; font-weight: 500; color: var(--text); }
-.feature-section-title { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
+.feature-section-title { margin-top: 0; }
 .feature-list { margin-top: 2px; }
 .feature-icon {
   display: inline-flex;

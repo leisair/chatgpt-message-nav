@@ -44,37 +44,39 @@ function boot(initial = {}) {
 
 const defaults = boot();
 assert.equal(defaults.controls.get('globalToggle').checked, true);
-assert.equal(defaults.controls.get(`provider-${provider}-toggle`).checked, true);
+assert.equal(defaults.controls.has(`provider-${provider}-toggle`), false);
 assert.equal(defaults.classes.has('boot'), false);
 if (hasHighlighter) assert.equal(defaults.controls.get('feature-highlighter-toggle').checked, true);
 
-const stored = boot({ timelineActive: false, timelineProviders: { [provider]: false, retired: false }, highlighterActive: false });
-assert.equal(stored.controls.get('globalToggle').checked, false);
-assert.equal(stored.controls.get(`provider-${provider}-toggle`).checked, false);
-assert.equal(stored.controls.get(`provider-${provider}-toggle`).disabled, true);
-assert.equal(stored.classes.has('global-off'), true);
-if (hasHighlighter) {
-  assert.equal(stored.controls.get('feature-highlighter-toggle').checked, false);
-  assert.equal(stored.controls.get('feature-highlighter-toggle').disabled, true);
+for (const global of [true, false]) {
+  for (const site of [true, false]) {
+    const stored = boot({ timelineActive: global, timelineProviders: { [provider]: site, retired: false }, highlighterActive: false });
+    assert.equal(stored.controls.get('globalToggle').checked, global && site, 'single switch reflects legacy effective state');
+    assert.equal(stored.classes.has('global-off'), !(global && site));
+    if (hasHighlighter) {
+      assert.equal(stored.controls.get('feature-highlighter-toggle').checked, false);
+      assert.equal(stored.controls.get('feature-highlighter-toggle').disabled, !(global && site));
+    }
+    stored.change('globalToggle', true);
+    assert.equal(stored.state.timelineActive, true);
+    assert.equal(stored.state.timelineProviders[provider], true, 'single switch enables a legacy disabled site');
+    assert.equal(stored.state.timelineProviders.retired, false);
+    assert.equal(stored.classes.has('global-off'), false);
+    if (hasHighlighter) {
+      assert.equal(stored.controls.get('feature-highlighter-toggle').disabled, false);
+      assert.equal(stored.controls.get('feature-highlighter-toggle').checked, false);
+      stored.change('feature-highlighter-toggle', true);
+      assert.equal(stored.state.highlighterActive, true);
+    }
+    stored.change('globalToggle', false);
+    assert.equal(stored.state.timelineActive, false);
+    assert.equal(stored.state.timelineProviders[provider], false);
+    assert.equal(stored.state.timelineProviders.retired, false);
+    assert.equal(stored.classes.has('global-off'), true);
+    if (hasHighlighter) {
+      assert.equal(stored.state.highlighterActive, true, 'master off preserves highlight preference');
+      assert.equal(stored.controls.get('feature-highlighter-toggle').disabled, true);
+    }
+  }
 }
-stored.change('globalToggle', true);
-assert.equal(stored.state.timelineActive, true);
-assert.equal(stored.controls.get(`provider-${provider}-toggle`).disabled, false);
-assert.equal(stored.controls.get(`provider-${provider}-toggle`).checked, false, 'global enable preserves provider preference');
-if (hasHighlighter) assert.equal(stored.controls.get('feature-highlighter-toggle').checked, false);
-stored.change(`provider-${provider}-toggle`, true);
-assert.equal(stored.state.timelineProviders[provider], true);
-assert.equal(stored.state.timelineProviders.retired, false, 'writes preserve unrelated stored entries');
-stored.change(`provider-${provider}-toggle`, false);
-assert.equal(stored.state.timelineProviders[provider], false);
-if (hasHighlighter) {
-  stored.change('feature-highlighter-toggle', true);
-  assert.equal(stored.state.highlighterActive, true);
-  stored.change('feature-highlighter-toggle', false);
-  assert.equal(stored.state.highlighterActive, false);
-}
-stored.change('globalToggle', false);
-assert.equal(stored.state.timelineActive, false);
-assert.equal(stored.classes.has('global-off'), true);
-assert.equal(stored.controls.get(`provider-${provider}-toggle`).disabled, true);
-console.log(`ok - ${provider} popup initializes after platform removal, preserves stored preferences, and writes switches independently`);
+console.log(`ok - ${provider} single popup switch preserves and controls all legacy enable states`);
