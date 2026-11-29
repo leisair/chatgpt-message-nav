@@ -33,11 +33,13 @@ The upstream store listing does not install this version.
 1. Open a ChatGPT conversation. Click a node on the navigation bar to jump to its question; hover over it to preview the text.
 2. Long-press a node to add or remove a star.
 3. Select text in a ChatGPT reply and choose a highlight color from the selection toolbar. Click an existing highlight to edit, copy or erase it.
-4. Use the highlight-list button to review your annotations. The extension popup provides the main enable switch and a separate highlighting switch.
+4. The in-chat highlight list shows excerpts from the current conversation. Open the Saved Library from the extension popup to search recent and future saves from any conversation, revisit or remove an item, export Markdown, or back up and restore via JSON.
+5. Choose nodes, ruler ticks or a compact index. The middle button on nodes and ticks opens a searchable conversation directory. Hover or focus the compact index to open the same directory. The ruler preview also provides a bookmark button.
+6. Reading settings let you pin the directory, drag or reset the rail, choose smooth or instant jumps, and enable returning to the paragraph you were reading before your last jump.
 
 ## Existing data and settings
 
-Existing ChatGPT stars and highlights retain their original website-local storage keys and formats.
+Existing ChatGPT stars and highlights retain their original website-local storage keys and formats. Newly collected or edited items appear in the extension-local library. Duplicate backup entries are skipped on import.
 Use the same browser profile and website origin; do not clear website data.
 A different extension ID has separate extension settings: reapply your enable/disable
 preferences in the popup. No automatic settings migration is included.

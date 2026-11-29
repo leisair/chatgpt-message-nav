@@ -65,9 +65,10 @@
     const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
     try {
       const settings = available() ? await chrome.storage.local.get({ timelineActive: true, timelineProviders: {}, highlighterActive: true }) : {};
-      if (settings.timelineActive === false || settings.timelineProviders?.chatgpt === false) {
-        if (active()) notice('已打开原对话，启用对话导航后可精确定位');
-        return;
+      if (!active()) return;
+      const railDisabled = settings.timelineActive === false || settings.timelineProviders?.chatgpt === false;
+      if (railDisabled) {
+        globalThis.ChatNavPage.beginLookup?.(signal);
       }
       const target = item.kind === 'star' ? item.turnId : item.ownerTurnId;
       const end = performance.now() + 30000;
@@ -89,11 +90,12 @@
         while (active() && performance.now() < limit) {
           reply = document.querySelector('[data-chatgpt-search-message-ids~="' + CSS.escape(item.turnId) + '"][data-chatgpt-search-unit-key$=":assistant"]');
           mark = reply?.querySelector('mark[data-highlight-id="' + CSS.escape(item.id) + '"]');
-          if (mark?.isConnected || (reply && settings.highlighterActive === false)) break;
+          if (mark?.isConnected || (reply && (railDisabled || settings.highlighterActive === false))) break;
           await wait(70);
         }
         if (!active()) return;
         nav?.finishDetail?.();
+        if (!mark && reply && globalThis.ChatNavPage.flashSavedRange?.(item, reply, nav)) return;
         const node = mark || reply;
         node?.scrollIntoView({ behavior: 'instant', block: 'center' });
         if (mark) {

@@ -13,9 +13,12 @@ async function main() {
     args: ['--disable-extensions-except=' + dir, '--load-extension=' + dir],
   });
   try {
+    let secondVisits = 0;
     await context.route('https://chatgpt.com/**', route => {
       const cid = new URL(route.request().url()).pathname.split('/').pop();
-      return route.fulfill({ contentType: 'text/html', body: fixture.replaceAll('modern-fixture', cid) });
+      let body = fixture.replaceAll('modern-fixture', cid);
+      if (cid === 'second' && ++secondVisits === 2) body = body.replace("mount(['u4','u5']);", "mount(['u5']);");
+      return route.fulfill({ contentType: 'text/html', body });
     });
     const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
     const extension = new URL(worker.url()).host;
@@ -88,11 +91,41 @@ async function main() {
     await manage.locator('[data-export="md"]').click();
     const markdown = fs.readFileSync(await (await downloaded).path(), 'utf8');
     assert.ok(markdown.includes('/c/first') && markdown.includes('/c/second'));
+    // The original reply can still exist after ChatGPT has changed the saved sentence.
+    await reopened.locator('[data-turn-key=u4] [data-markdown-text-style]').evaluate(node => { node.textContent = 'Updated answer'; });
+    await reopened.locator('mark.ct-highlight-mark').waitFor({ state: 'detached' });
+    await worker.evaluate(async item => {
+      const tabs = await chrome.tabs.query({});
+      for (const tab of tabs) {
+        try {
+          const response = await chrome.tabs.sendMessage(tab.id, { type: 'ct-locate-item', item });
+          if (response?.accepted) break;
+        } catch {}
+      }
+    }, items.find(item => item.kind === 'highlight'));
+    await reopened.getByRole('status').filter({ hasText:'已定位到回复' }).waitFor();
+    await manage.locator('#library-back').click();
+    await manage.locator('#globalToggle').uncheck();
+    await manage.locator('#library-open').click();
+    await manage.locator('#library-list article').nth(1).waitFor();
+    await reopened.evaluate(() => fixture.mount(['u4','u5']));
+    await reopened.waitForFunction(() => !document.querySelector('.chatgpt-timeline-bar'));
+    const highlight = items.find(item => item.kind === 'highlight');
+    await worker.evaluate(async item => {
+      for (const tab of await chrome.tabs.query({})) {
+        try {
+          if ((await chrome.tabs.sendMessage(tab.id, { type: 'ct-locate-item', item }))?.accepted) break;
+        } catch {}
+      }
+    }, highlight);
+    await reopened.waitForFunction(() => CSS.highlights.has('ct-saved-excerpt'), null, { timeout:12000 });
+    assert.equal(await reopened.locator('.chatgpt-timeline-bar:visible').count(), 0);
+    assert.equal(await manage.evaluate(async () => (await chrome.storage.local.get('timelineActive')).timelineActive), false);
     const concurrent = items.find(item => item.kind === 'star');
-    await manage.evaluate(async star => {
-      const put = id => ChatNavLibrary.request('mutate', { puts: [{ ...star, turnId: id, id }] });
-      await Promise.all([put('concurrent-1'), put('concurrent-2')]);
-    }, concurrent);
+    const other = await context.newPage();
+    await other.goto(manage.url());
+    const add = ([star,id]) => ChatNavLibrary.request('mutate', { puts: [{ ...star, turnId:id, id }] });
+    await Promise.all([manage.evaluate(add, [concurrent,'concurrent-1']), other.evaluate(add, [concurrent,'concurrent-2'])]);
     assert.equal((await stored()).length, 4);
     console.log('ok - unpacked extension: collect, search, jump to saved sentence, remove offline, restore and export');
   } finally { await context.close(); }

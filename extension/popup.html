@@ -163,6 +163,12 @@ html:has(#library-view:not([hidden])) { width:370px; }
 .mini-nodes { background:radial-gradient(circle,currentColor 2px,transparent 2.5px) center 0 / 6px 7px repeat-y; }
 .mini-ruler { background:repeating-linear-gradient(0deg,currentColor 0 2px,transparent 2px 6px); }
 .axis-choices .mini-compact { width:12px; background:repeating-linear-gradient(0deg,currentColor 0 1px,transparent 1px 3px); clip-path:inset(2px 0); }
+#reading-options { border: 0; margin: 0 0 10px; padding: 0; }
+#reading-options legend { font-size: 12px; font-weight: 600; color: var(--text-secondary); padding: 0; }
+#reading-options label { font-size: 13px; display: flex; align-items: center; justify-content: space-between; padding: 6px 0; }
+#reading-options select, #reset-axis { font: inherit; font-size: 12px; border-radius: 5px; color: var(--text); background: var(--surface-hover); border: 1px solid var(--border); padding: 3px 5px; }
+#reset-axis { display: block; margin: 0 0 4px auto; }
+#reset-axis:disabled { opacity: .45; }
     </style>
     <script src="popup.js" defer></script>
     <script src="saved-library.js" defer></script>
@@ -176,7 +182,7 @@ html:has(#library-view:not([hidden])) { width:370px; }
         <header class="header-bar"><h1>收藏库</h1><button id="library-back" class="quiet" type="button">返回设置</button></header>
         <div class="library-tools"><input id="library-search" type="search" placeholder="搜索收藏或对话标题" aria-label="搜索收藏或对话标题">
           <div id="library-filters" role="group" aria-label="收藏类型"></div></div>
-        <div class="library-transfer"><button data-export="json">备份 JSON</button><button data-export="md">导出 Markdown</button><button id="library-import">导入</button><input type="file" id="library-file" accept=".json,application/json" hidden></div>
+        <div class="library-transfer"><button data-export="json">全库 JSON 备份</button><button data-export="md">全库 Markdown</button><button id="library-import">导入 JSON</button><input type="file" id="library-file" accept=".json,application/json" hidden></div>
         <div id="library-list"></div><footer class="library-footer"><span id="library-size"></span><span id="library-status" role="status"></span></footer>
       </section>
       <div class="card" id="settings-view">
@@ -203,6 +209,13 @@ html:has(#library-view:not([hidden])) { width:370px; }
             <label><input type="radio" name="axisStyle" value="ruler"><i class="mini-ruler" aria-hidden="true"></i>普通刻度</label>
             <label><input type="radio" name="axisStyle" value="compact"><i class="mini-compact" aria-hidden="true"></i>紧凑索引</label>
           </div></fieldset>
+          <fieldset id="reading-options"><legend>阅读设置</legend>
+            <label><span>固定展开目录</span><input class="switch" type="checkbox" data-pref="pinDirectory"></label>
+            <label><span>返回刚才的位置</span><input class="switch" type="checkbox" data-pref="returnReading"></label>
+            <label><span>拖动导航轴</span><input class="switch" type="checkbox" data-pref="axisDraggable"></label>
+            <button type="button" id="reset-axis">恢复默认位置</button>
+            <label><span>跳转方式</span><select data-pref="jumpMotion" aria-label="跳转方式"><option value="smooth">平滑</option><option value="instant">即时</option></select></label>
+          </fieldset>
           <button type="button" id="library-open">收藏库 <span aria-hidden="true">↗</span></button>
         </div>
 

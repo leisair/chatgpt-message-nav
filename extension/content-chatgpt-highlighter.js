@@ -1173,6 +1173,32 @@
     }
   }
 
+  // Locate an excerpt without re-enabling persistent highlighting.
+  if (globalThis.ChatNavPage) globalThis.ChatNavPage.flashSavedRange = (item, reply, nav) => {
+    const reader = manager || new ChatGPTHighlighter();
+    const root = reader.resolveTextRoot(reply);
+    if (!root) return false;
+    const nodes = reader.getTextNodes(root);
+    const match = Utils.findTextAnchor(nodes.map(node => node.nodeValue).join(''), { ...item, exact: item.text ?? item.exact });
+    if (!match) return false;
+    const range = document.createRange();
+    let offset = 0;
+    for (const node of nodes) {
+      const end = offset + node.length;
+      if (match.startOffset >= offset && match.startOffset < end) range.setStart(node, match.startOffset - offset);
+      if (match.endOffset > offset && match.endOffset <= end) { range.setEnd(node, match.endOffset - offset); break; }
+      offset = end;
+    }
+    range.startContainer.parentElement?.scrollIntoView({ block: 'center', behavior: 'instant' });
+    nav?.centerRange?.(range);
+    if (globalThis.CSS?.highlights && globalThis.Highlight) {
+      const highlight = new Highlight(range);
+      CSS.highlights.set('ct-saved-excerpt', highlight);
+      setTimeout(() => { if (CSS.highlights.get('ct-saved-excerpt') === highlight) CSS.highlights.delete('ct-saved-excerpt'); }, 1600);
+    }
+    return true;
+  };
+
   let manager = null;
   let currentHref = location.href;
   let routeTimer = null;

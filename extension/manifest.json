@@ -39,6 +39,7 @@
         "library-page.js",
         "navigation-preferences.js",
         "navigation-directory.js",
+        "reading-controls.js",
         "content-chatgpt.js",
         "content-chatgpt-highlighter.js"
       ],

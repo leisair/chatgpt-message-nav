@@ -1,5 +1,6 @@
 (() => {
-  const defaults = { axisStyle: 'nodes' };
+  const defaults = { axisStyle: 'nodes', axisDraggable: false, axisPosition: null,
+    returnReading: false, pinDirectory: false, jumpMotion: 'smooth' };
   function observe(listener) {
     const store = globalThis.chrome?.storage;
     if (!store?.local) { listener({ ...defaults }); return () => {}; }

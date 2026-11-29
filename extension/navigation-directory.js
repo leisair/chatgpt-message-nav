@@ -36,10 +36,11 @@
         on(node, 'focusout', () => this.closeLater());
       }
       on(this.bar, 'pointermove', event => {
+        clearTimeout(this.dockTimer);
         const rect = this.bar.getBoundingClientRect();
         this.dock.classList.toggle('near', Math.abs(event.clientY - rect.top - rect.height / 2) < 35);
       });
-      on(this.bar, 'pointerleave', () => this.dock.classList.remove('near'));
+      on(this.bar, 'pointerleave', () => { this.dockTimer = setTimeout(() => this.dock.classList.remove('near'), 250); });
       on(this.input, 'input', () => { this.cursor = -1; this.refresh(); });
       on(this.panel, 'keydown', event => this.keydown(event));
       on(this.panel, 'wheel', event => event.stopPropagation(), { passive: true });
@@ -86,7 +87,8 @@
       const width = Math.min(318, Math.max(120, innerWidth - 16));
       const leftSide = rect.left + rect.width / 2 > innerWidth / 2;
       const mid = rect.top + rect.height / 2;
-      this.dock.style.left = Math.min(innerWidth - 32, Math.max(0, leftSide ? rect.left - 32 : rect.right)) + 'px';
+      // Leave the rail's existing scroll thumb reachable at mid-height.
+      this.dock.style.left = Math.min(innerWidth - 32, Math.max(0, leftSide ? rect.left - 52 : rect.right + 20)) + 'px';
       this.dock.style.top = Math.max(0, mid - 18) + 'px';
       if (!this.open) return;
       this.panel.style.width = width + 'px';
@@ -167,7 +169,7 @@
       }
     }
     destroy() {
-      this.life.abort(); clearTimeout(this.closeTimer);
+      this.life.abort(); clearTimeout(this.closeTimer); clearTimeout(this.dockTimer);
       this.dock.remove(); this.panel.remove();
     }
   }

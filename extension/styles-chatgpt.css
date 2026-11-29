@@ -121,6 +121,17 @@ html.dark, body.dark, html[data-theme="dark"], [data-theme="dark"], [data-color-
 .ct-dir-rows button span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; flex:1; }
 .ct-dir-rows b { color:#b47821; } .ct-dir-rows p { padding:6px; margin:0; }
 
+.ct-return { position: fixed; z-index: 2147483646; font: 12px/1.4 system-ui,sans-serif; box-shadow: var(--timeline-tooltip-shadow); }
+.ct-return[hidden] { display: none !important; }
+.ct-axis-grip { display: none; }
+.ct-draggable .ct-axis-grip {
+    display: grid; place-items: center; position: absolute; z-index: 2; inset: 0 1px auto;
+    height: 12px; cursor: grab; touch-action: none;
+}
+.ct-axis-grip::before { content: ''; width: 10px; height: 3px; border-block: 1px solid var(--timeline-dot-color); }
+.chatgpt-timeline-bar.ct-draggable { cursor: grab; touch-action: none; }
+.chatgpt-timeline-bar.ct-draggable:active { cursor: grabbing; }
+::highlight(ct-saved-excerpt) { background: #ffe198; color: #282008; }
 #ct-library-notice {
     position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
     padding: 9px 16px; border-radius: 8px; background: var(--timeline-tooltip-bg);

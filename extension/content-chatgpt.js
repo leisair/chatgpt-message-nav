@@ -106,6 +106,7 @@ class TimelineManager {
         this.navigationController = new NavigationControllerApi.NavigationSessionController({
             onTransition: ({ previousState, state, session }) => {
                 this.savedNavigation?.transition(state, session);
+                this.reading?.transition(state, session);
                 this.diagnostics.record('navigation-state', {
                     conversationId: session.conversationId,
                     requestId: session.requestId,
@@ -162,10 +163,23 @@ class TimelineManager {
         
         this.injectTimelineUI();
         this.setupEventListeners();
-        if (globalThis.ChatNavDirectory) {
+        if (this.oneShot) {
+            for (const el of [this.ui.timelineBar, this.ui.slider, this.ui.tooltip]) el.style.visibility = 'hidden';
+        } else if (globalThis.ChatNavDirectory) {
             this.directory = new globalThis.ChatNavDirectory(this);
+            this.reading = new globalThis.ChatNavReadingControls(this);
             this.stopPreferences = globalThis.ChatNavPreferences.observe(prefs => {
-                if (this.directory.style !== prefs.axisStyle) this.directory.setStyle(prefs.axisStyle);
+                if (this.directory.style !== prefs.axisStyle) {
+                    this.directory.setStyle(prefs.axisStyle);
+                    this.updateTimelineGeometry();
+                    this.syncTimelineTrackToMain();
+                    this.updateVirtualRangeAndRender();
+                }
+                if (this.directory.pinned !== prefs.pinDirectory) {
+                    this.directory.pinned = prefs.pinDirectory;
+                    this.directory.setOpen(prefs.pinDirectory);
+                }
+                this.reading.setPreferences(prefs);
             });
         }
         this.setupObservers();
@@ -178,12 +192,19 @@ class TimelineManager {
                 reason: 'marker-render-exception'
             });
         }
+        if (this.oneShot) {
+            this.startInitialJumpReadinessWatch();
+            return;
+        }
         // Load persisted star markers for current conversation
         this.conversationId = this.extractConversationIdFromPath(location.pathname);
         this.loadStars();
         this.stopLibrary = globalThis.ChatNavPage?.observe('star', this.conversationId, (items, removed) => {
-            for (const item of removed) this.starred.delete(item.id);
-            for (const item of items) this.starred.add(item.id);
+            const next = new Set(this.starred);
+            for (const item of removed) next.delete(item.id);
+            for (const item of items) next.add(item.id);
+            if (next.size === this.starred.size && [...next].every(id => this.starred.has(id))) return;
+            this.starred = next;
             this.saveStars();
             for (const marker of this.markers) {
                 marker.starred = this.starred.has(marker.id);
@@ -829,7 +850,7 @@ class TimelineManager {
 
                 // Parse new star set
                 let nextArr = [];
-                try { nextArr = JSON.parse(e.newValue || '[]') || []; } catch { nextArr = []; }
+                try { nextArr = JSON.parse(localStorage.getItem(expectedKey) || '[]') || []; } catch { nextArr = []; }
                 const nextSet = new Set(nextArr.map(x => String(x)));
 
                 // Fast no-op check: if sizes match and all entries exist, skip
@@ -1858,6 +1879,10 @@ class TimelineManager {
     }
 
     queueOrRunTimelineJump(targetId, options = {}) {
+        if (!options.fromReturn) {
+            this.reading?.restoreController?.abort();
+            this.reading?.capture(targetId);
+        }
         const resolved = this.resolvePendingJumpTarget({ targetId });
         if (!resolved || !this.markerMap.has(resolved.targetId)) return;
         if (!resolved.targetElement) {
@@ -1901,7 +1926,7 @@ class TimelineManager {
         });
     }
 
-    locateTurn(targetId, signal) {
+    locateTurn(targetId, signal, options = {}) {
         if (signal.aborted || !this.markerMap.has(targetId)) return Promise.resolve(false);
         this.savedNavigation?.finish(false);
         return new Promise(resolve => {
@@ -1926,7 +1951,7 @@ class TimelineManager {
                 }
             };
             signal.addEventListener('abort', abort, { once: true });
-            this.queueOrRunTimelineJump(targetId, { forceTimelineJump: true });
+            this.queueOrRunTimelineJump(targetId, { ...options, forceTimelineJump: true });
         });
     }
 
@@ -1981,6 +2006,7 @@ class TimelineManager {
     }
 
     smoothScrollTo(targetElement, duration = 600, options = {}) {
+        if (this.reading?.prefs?.jumpMotion === 'instant') duration = 0;
         // A duplicate handoff must not stop the animation that already owns this session.
         if (options.navigationSession && (!this.isCurrentVirtualJump(options.navigationSession)
             || !['revealing', 'ready'].includes(options.navigationSession.state))) return false;
@@ -2698,7 +2724,7 @@ class TimelineManager {
         const railTop = Math.round(barRect.top + pad + (innerH - railLen) / 2);
         const railLeftGap = 8; // px gap from bar's left edge
         const sliderWidth = 12; // matches CSS
-        const left = Math.round(barRect.left - railLeftGap - sliderWidth);
+        const left = Math.round(barRect.left >= railLeftGap + sliderWidth ? barRect.left - railLeftGap - sliderWidth : barRect.right + railLeftGap);
         this.ui.slider.style.left = `${left}px`;
         this.ui.slider.style.top = `${railTop}px`;
         this.ui.slider.style.height = `${railLen}px`;
@@ -2923,6 +2949,7 @@ class TimelineManager {
     destroy() {
         this.stopLibrary?.();
         this.stopPreferences?.();
+        this.reading?.destroy();
         this.directory?.destroy();
         this.savedNavigation?.finish(false);
         this.destroyed = true;
@@ -3147,6 +3174,12 @@ function exposeTimelineApi(instance) {
         globalThis.ChatGPTTimelineAPI = {
             hasTurn: id => instance.markerMap.has(id),
             locateTurn: (id, signal) => instance.locateTurn(id, signal),
+            centerRange: range => {
+                const scroller = instance.scrollContainer;
+                const rect = scroller === document.scrollingElement ? { top: 0, height: innerHeight } : scroller.getBoundingClientRect();
+                const first = range.getClientRects()[0];
+                if (first) scroller.scrollTop += first.top + first.height / 2 - rect.top - rect.height / 2;
+            },
             finishDetail: () => { instance.cancelScrollCorrection(); instance.unlockScrollAnchoring(); instance.releaseActiveNavigationLock(); },
             jumpToTurn: turnId => {
                 try { return !!instance?.jumpToTurn?.(turnId); } catch { return false; }
@@ -3180,7 +3213,20 @@ function exposeTimelineApi(instance) {
     } catch {}
 }
 
-function initializeTimeline() {
+// A Saved Library jump may briefly need the history loader while the visible rail is off.
+if (globalThis.ChatNavPage) globalThis.ChatNavPage.beginLookup = signal => {
+    if (signal.aborted) return;
+    initializeTimeline(true);
+    const owner = timelineManagerInstance;
+    signal.addEventListener('abort', () => {
+        if (timelineManagerInstance !== owner) return;
+        owner.destroy();
+        timelineManagerInstance = null;
+        clearTimelineApi();
+    }, { once: true });
+};
+
+function initializeTimeline(oneShot = false) {
     if (timelineManagerInstance) {
         try { timelineManagerInstance.destroy(); } catch {}
         timelineManagerInstance = null;
@@ -3191,6 +3237,7 @@ function initializeTimeline() {
     try { document.querySelector('.timeline-left-slider')?.remove(); } catch {}
     try { document.getElementById('chatgpt-timeline-tooltip')?.remove(); } catch {}
     timelineManagerInstance = new TimelineManager(retiredTurns);
+    timelineManagerInstance.oneShot = oneShot;
     exposeTimelineApi(timelineManagerInstance);
     timelineManagerInstance.init().catch(err => console.error("Timeline initialization failed:", err));
  }
@@ -3274,12 +3321,13 @@ try {
 
       const enabled = timelineActive && providerEnabled;
       if (!enabled) {
+        if (timelineManagerInstance?.oneShot) return;
         if (timelineManagerInstance) { try { timelineManagerInstance.destroy(); } catch {} timelineManagerInstance = null; clearTimelineApi(); }
         try { document.querySelector('.chatgpt-timeline-bar')?.remove(); } catch {}
         try { document.querySelector('.timeline-left-slider')?.remove(); } catch {}
         try { document.getElementById('chatgpt-timeline-tooltip')?.remove(); } catch {}
       } else {
-        if (isConversationRoute() && !timelineManagerInstance) {
+        if (isConversationRoute() && (!timelineManagerInstance || timelineManagerInstance.oneShot)) {
           initializeTimeline();
         }
       }
@@ -3306,7 +3354,7 @@ try {
         try { document.querySelector('.timeline-left-slider')?.remove(); } catch {}
         try { document.getElementById('chatgpt-timeline-tooltip')?.remove(); } catch {}
       } else {
-        if (isConversationRoute() && !timelineManagerInstance) {
+        if (isConversationRoute() && (!timelineManagerInstance || timelineManagerInstance.oneShot)) {
           initializeTimeline();
         }
       }

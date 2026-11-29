@@ -10,8 +10,8 @@
       const url = new URL(value);
       if (!['https://chatgpt.com', 'https://chat.openai.com'].includes(url.origin)
         || url.username || url.password || !validId(cid)
-        || !url.pathname.endsWith('/c/' + cid)) return null;
-      return url.origin + url.pathname;
+        || !url.pathname.replace(/\/$/, '').endsWith('/c/' + cid)) return null;
+      return url.origin + url.pathname.replace(/\/$/, '');
     } catch { return null; }
   }
   function normalize(item) {
