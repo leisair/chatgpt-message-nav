@@ -33,11 +33,41 @@ async function main() {
       assert.equal(await page.evaluate(() => ChatGPTTimelineAPI.getState().markerCount), 42);
       assert.equal(await page.locator('[data-turn-key]').count(), 6);
 
-      async function jumpOnce(id) {
-        const requestId = await page.evaluate(id => {
-          ChatGPTTimelineAPI.jumpToTurn(id);
-          return timelineManagerInstance.navigationController.getCurrent()?.requestId;
-        }, id);
+      const preview = page.locator('.timeline-tooltip.visible');
+      if (!reverse) {
+        await page.locator('#scroll-root').focus();
+        await page.keyboard.press('Tab');
+        const focusedMarker = page.locator('.timeline-dot:focus-visible');
+        assert.equal(await preview.innerText({ timeout: 1500 }), await focusedMarker.getAttribute('aria-label'));
+        await page.mouse.click(640, 300);
+        await preview.waitFor({ state: 'hidden', timeout: 1500 });
+      }
+
+      async function jumpOnce(id, { clickMarker = false, leaveDuringReveal = false } = {}) {
+        if (clickMarker) {
+          const dot = page.locator(`.timeline-dot[data-target-turn-id="${id}"]`);
+          await dot.hover();
+          await dot.click();
+        } else {
+          await page.evaluate(id => ChatGPTTimelineAPI.jumpToTurn(id), id);
+        }
+        const requestId = await page.evaluate(() => timelineManagerInstance.navigationController.getCurrent()?.requestId);
+        if (clickMarker) {
+          const status = page.locator('.timeline-navigation-status');
+          assert.match(await status.innerText(), /正在定位消息/);
+          assert.equal(await preview.innerText(), `Question ${id.slice(1)}`);
+          if (id === 'u42') {
+            const statusBox = await status.boundingBox();
+            const previewBox = await preview.boundingBox();
+            assert.ok(statusBox && previewBox && statusBox.y + statusBox.height <= previewBox.y,
+              `the locating status must sit above the bottom marker preview: ${JSON.stringify({ statusBox, previewBox })}`);
+          }
+          if (leaveDuringReveal) {
+            await page.mouse.move(640, 300);
+            await preview.waitFor({ state: 'hidden', timeout: 1500 });
+            assert.equal(await status.isVisible(), true, 'the locating status remains visible after leaving the marker');
+          }
+        }
         try {
           await page.waitForFunction(requestId => ChatGPTTimelineAPI.getDiagnostics().some(event =>
             event.requestId === requestId && ['completed', 'failed'].includes(event.state)), requestId,
@@ -65,9 +95,13 @@ async function main() {
         assert.ok(Math.abs(result.actual - result.expected) <= 2, JSON.stringify(result));
         assert.equal(result.timers, 0);
         assert.equal(result.statusHidden, true);
+        if (clickMarker) {
+          await page.mouse.move(640, 300);
+          await preview.waitFor({ state: 'hidden', timeout: 1500 });
+        }
         return result;
       }
-      const first = await jumpOnce('u1');
+      const first = await jumpOnce('u1', { clickMarker: true });
       assert.ok(first.loads >= 5, 'one click must load multiple older history pages');
       // The site may retain its latest row while showing older content, then
       // recycle that row on the first downward scroll. This begins as mounted
@@ -124,7 +158,7 @@ async function main() {
       }
       await page.evaluate(() => fixture.resetToTop());
       await page.waitForTimeout(400);
-      await jumpOnce('u42');
+      await jumpOnce('u42', { clickMarker: true, leaveDuringReveal: true });
 
       // Last click wins even while history pages are still loading.
       await page.evaluate(() => { fixture.resetToBottom(); ChatGPTTimelineAPI.jumpToTurn('u1'); });
@@ -142,10 +176,11 @@ async function main() {
       // Manual input cancels all scheduled movement, including at a loading edge.
       await page.evaluate(() => { fixture.resetToBottom(); ChatGPTTimelineAPI.jumpToTurn('u1'); });
       await page.waitForFunction(() => timelineManagerInstance.virtualJumpSession?.progressive);
-      const cancelled = await page.evaluate(() => {
-        document.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 20 }));
+      const cancelled = await page.evaluate(reverse => {
+        if (reverse) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        else document.querySelector('.timeline-dot').dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: 20 }));
         return document.querySelector('#scroll-root').scrollTop;
-      });
+      }, reverse);
       await page.waitForTimeout(350);
       assert.equal(await page.locator('#scroll-root').evaluate(element => element.scrollTop), cancelled);
       assert.equal(await page.evaluate(() => timelineManagerInstance.virtualJumpTimers.size), 0);
@@ -153,6 +188,21 @@ async function main() {
       assert.equal(await page.locator('.timeline-navigation-status').isVisible(), false);
 
       if (!reverse) {
+        // The index can contain a turn that never mounts between two real rows.
+        await page.evaluate(() => {
+          fixture.resetToBottom();
+          const turns = fixture.turns.slice();
+          turns.splice(34, 0, { id: 'missing-row', summary: 'Missing' });
+          document.dispatchEvent(new CustomEvent('timeline-conversation-index', {
+            detail: { conversationId: 'paged-fixture', complete: true, turns }
+          }));
+          ChatGPTTimelineAPI.jumpToTurn('missing-row');
+        });
+        await page.waitForFunction(() => ChatGPTTimelineAPI.getDiagnostics().some(event =>
+          event.targetId === 'missing-row' && event.state === 'failed'
+          && event.reason === 'target-skipped-after-native-reveal'), null, { timeout: 8000 });
+        assert.equal(await page.evaluate(() => timelineManagerInstance.virtualJumpTimers.size), 0);
+
         // Reaching an unloaded edge is not a successful jump. A stalled site
         // must stop by itself and tell the user rather than loop indefinitely.
         await page.evaluate(() => {
@@ -184,7 +234,7 @@ async function main() {
       assert.deepEqual(errors, []);
       await page.close();
     }
-    console.log('ok - one-click distant navigation loads history without private React APIs in normal and reversed scrollers; cancellation, replacement and route cleanup remain immediate');
+    console.log('ok - distant jumps load history in both directions, marker previews dismiss, and cancellation, replacement and route cleanup remain immediate');
   } finally {
     await browser.close();
     await new Promise(resolve => server.close(resolve));

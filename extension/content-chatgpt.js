@@ -448,7 +448,8 @@ class TimelineManager {
     
     setupObservers() {
         this.mutationObserver = new MutationObserver(records => this.handleConversationMutations(records));
-        this.mutationObserver.observe(this.conversationContainer, { childList: true, characterData: true, subtree: true });
+        this.mutationObserver.observe(this.conversationContainer, { childList: true, characterData: true, subtree: true,
+            attributes: true, attributeFilter: ['data-turn-key', 'data-user-message-bubble', 'data-chatgpt-search-unit-key'] });
         // Resize: update long-canvas geometry and virtualization
         this.resizeObserver = new ResizeObserver(() => {
             this.updateTimelineGeometry();
@@ -502,6 +503,7 @@ class TimelineManager {
         for (const record of records) {
             const target = record.target?.nodeType === Node.ELEMENT_NODE ? record.target : record.target?.parentElement;
             if (target?.closest?.(userSelector)) userTextChanged = true;
+            if (record.type === 'attributes') structureChanged = true;
             if (record.type !== 'childList') continue;
             for (const node of [...record.addedNodes, ...record.removedNodes]) {
                 if (node.nodeType !== Node.ELEMENT_NODE) continue;
@@ -515,8 +517,10 @@ class TimelineManager {
         // Native reveal targets can mount for only this mutation batch. Never
         // put this hand-off behind ordinary indexing or marker debouncing.
         if (this.pendingVirtualJumpId) this.completePendingVirtualJump();
-        if (structureChanged || userTextChanged) this.scheduleConversationIndex();
-        this.debouncedRecalculateAndRender();
+        if (structureChanged || userTextChanged) {
+            this.scheduleConversationIndex();
+            this.debouncedRecalculateAndRender();
+        }
     }
 
     // Ensure our conversation/scroll containers are still current after DOM replacements
@@ -531,6 +535,11 @@ class TimelineManager {
     }
 
     rebindConversationContainer(newConv) {
+        const nextScrollContainer = this.getScrollableAncestor(newConv);
+        if (nextScrollContainer !== this.scrollContainer && this.virtualJumpSession) {
+            this.cancelSmoothScroll();
+            this.cancelVirtualJump({ reason: 'scroll-container-changed' });
+        }
         // Detach old listeners
         if (this.scrollContainer && this.onScroll) {
             try { this.scrollContainer.removeEventListener('scroll', this.onScroll); } catch {}
@@ -542,7 +551,7 @@ class TimelineManager {
 
         this.conversationContainer = newConv;
 
-        this.scrollContainer = this.getScrollableAncestor(newConv);
+        this.scrollContainer = nextScrollContainer;
         // Reattach scroll listener
         this.onScroll = () => {
             this.scheduleScrollSync();
@@ -561,8 +570,10 @@ class TimelineManager {
         this.updateIntersectionObserverTargets();
 
         // Re-observe mutations on the new conversation container
-        this.mutationObserver.observe(this.conversationContainer, { childList: true, characterData: true, subtree: true });
+        this.mutationObserver.observe(this.conversationContainer, { childList: true, characterData: true, subtree: true,
+            attributes: true, attributeFilter: ['data-turn-key', 'data-user-message-bubble', 'data-chatgpt-search-unit-key'] });
 
+        this.scheduleConversationIndex();
         // Force a recalc right away to rebuild markers
         this.recalculateAndRenderMarkers();
     }
@@ -605,8 +616,8 @@ class TimelineManager {
         });
         this.onManualVirtualScrollIntent = event => {
             if (!this.virtualJumpSession && !this.isScrolling && !this.activeNavigationLock && this.scrollCorrectionRafId === null) return;
-            if (event?.type !== 'keydown' && event.target?.closest?.('.chatgpt-timeline-bar, .timeline-left-slider')) return;
-            if (event?.type === 'keydown') {
+            if (event?.type === 'touchstart' && event.target?.closest?.('.chatgpt-timeline-bar, .timeline-left-slider')) return;
+            if (event?.type === 'keydown' && event.key !== 'Escape') {
                 const tag = String(event.target?.tagName || '').toLowerCase();
                 if (event.target?.isContentEditable || tag === 'input' || tag === 'textarea' || tag === 'select') return;
                 if (!['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) return;
@@ -690,7 +701,7 @@ class TimelineManager {
         };
         this.onTimelineBarFocusIn = (e) => {
             const dot = e.target.closest('.timeline-dot');
-            if (dot) this.showTooltipForDot(dot);
+            if (dot?.matches(':focus-visible')) this.showTooltipForDot(dot);
         };
         this.onTimelineBarFocusOut = (e) => {
             const dot = e.target.closest('.timeline-dot');
@@ -719,7 +730,7 @@ class TimelineManager {
         // Reposition tooltip on resize
         this.onWindowResize = () => {
             if (this.ui.tooltip?.classList.contains('visible')) {
-                const activeDot = this.ui.timelineBar.querySelector('.timeline-dot:hover, .timeline-dot:focus');
+                const activeDot = this.ui.timelineBar.querySelector('.timeline-dot:hover, .timeline-dot:focus-visible');
                 if (activeDot) {
                     // Re-run T0->T1 to avoid layout during animation
                     const tip = this.ui.tooltip;
@@ -919,7 +930,12 @@ class TimelineManager {
             });
         }
         const best = InitialJumpUtils.pickBestScrollableCandidate(candidates);
-        return best?.element || documentScroll;
+        if (best) return best.element;
+        // A new chat can fit entirely in its future scrollport.
+        for (let el = startEl; el && el !== document.body; el = el.parentElement) {
+            if (['auto', 'scroll', 'overlay'].includes(getComputedStyle(el).overflowY)) return el;
+        }
+        return documentScroll;
     }
 
     unlockScrollAnchoring() {
@@ -953,7 +969,11 @@ class TimelineManager {
             && this.conversationContainer.contains(markerElement)
             ? markerElement
             : this.pageAdapter.getMountedTurn(this.conversationContainer, targetId);
-        const targetElement = this.resolveTurnScrollAnchor(turnElement);
+        // A virtual row can retain its key and answer while the user bubble is
+        // absent. Its wrapper/answer geometry is not a navigation destination.
+        const targetElement = turnElement?.hasAttribute?.('data-turn-key')
+            ? this.pageAdapter.getUserTextRoot(turnElement)
+            : this.resolveTurnScrollAnchor(turnElement);
         return { targetId, turnElement, targetElement };
     }
 
@@ -1105,6 +1125,12 @@ class TimelineManager {
         return positions;
     }
 
+    refreshMountedMarkerReferences() {
+        const mounted = new Map(this.pageAdapter.getMountedUserTurns(this.conversationContainer)
+            .map(turn => [this.pageAdapter.getTurnIdFromElement(turn), turn]));
+        for (const marker of this.markers) marker.element = mounted.get(marker.id) || null;
+    }
+
     captureInitialJumpMetrics() {
         if (!this.scrollContainer) return null;
         const pendingTarget = this.resolvePendingJumpTarget();
@@ -1209,6 +1235,7 @@ class TimelineManager {
         if (this.ui.navigationStatus) {
             this.ui.navigationStatus.textContent = message;
             this.ui.navigationStatus.hidden = !message;
+            this.positionNavigationStatus();
         }
         if (session && message) this.ui.timelineBar?.setAttribute('aria-busy', 'true');
         else this.ui.timelineBar?.removeAttribute('aria-busy');
@@ -1217,8 +1244,43 @@ class TimelineManager {
         }
     }
 
+    positionNavigationStatus() {
+        const { navigationStatus: status, tooltip } = this.ui;
+        if (!status || status.hidden) return;
+        let offset = 0;
+        if (tooltip && this.currentTooltipDot) {
+            const gap = 8;
+            // Layout offsets ignore the preview animation and the status translation.
+            const statusTop = status.offsetTop;
+            const statusLeft = status.offsetLeft;
+            const statusHeight = status.offsetHeight;
+            const previewTop = tooltip.offsetTop;
+            const previewLeft = tooltip.offsetLeft;
+            const previewBottom = previewTop + tooltip.offsetHeight;
+            if (statusLeft < previewLeft + tooltip.offsetWidth
+                && previewLeft < statusLeft + status.offsetWidth
+                && statusTop < previewBottom + gap
+                && previewTop < statusTop + statusHeight + gap) {
+                const above = previewTop - statusHeight - gap;
+                const below = previewBottom + gap;
+                const top = above >= gap ? above : Math.min(below, window.innerHeight - statusHeight - gap);
+                offset = top - statusTop;
+            }
+        }
+        status.style.transform = offset ? `translateY(${offset}px)` : '';
+    }
+
     clearVirtualJumpPreparation(session) {
         this.stopVirtualJumpScrollGuard(session);
+        if (session?.localRevealRafId != null) {
+            cancelAnimationFrame(session.localRevealRafId);
+            session.localRevealRafId = null;
+        }
+        if (session?.progressiveRafId != null) {
+            cancelAnimationFrame(session.progressiveRafId);
+            session.progressiveRafId = null;
+        }
+        if (session) session.localReveal = false;
         if (session?.settleRafId != null) {
             try { cancelAnimationFrame(session.settleRafId); } catch {}
             session.settleRafId = null;
@@ -1240,6 +1302,7 @@ class TimelineManager {
 
     cancelVirtualJump(options = {}) {
         const session = this.virtualJumpSession;
+        if (session) this.refreshMountedMarkerReferences();
         this.setNavigationStatus();
         this.clearVirtualJumpPreparation(session);
         if (session && this.navigationController.isCurrent(session)) {
@@ -1311,15 +1374,15 @@ class TimelineManager {
         if (this.timelineUiFreeze?.session) {
             this.releaseTimelineUiFreeze(this.timelineUiFreeze.session);
         }
+        const localPlan = this.getNearbyRevealPlan(targetId, targetIndex);
         const { session } = this.navigationController.start({
             conversationId: this.conversationId,
             targetId,
             targetIndex,
-            strategy: 'fiber',
+            strategy: localPlan ? 'nearby-scroll' : 'fiber',
             originScrollTop: Number(this.scrollContainer?.scrollTop) || 0,
             previousActiveId: this.activeTurnId
         });
-        const requestId = session.requestId;
         this.virtualJumpSession = session;
         this.pendingVirtualJumpId = targetId;
         this.suppressActiveUntil = Number.POSITIVE_INFINITY;
@@ -1328,13 +1391,130 @@ class TimelineManager {
         // not a reason to leave the user's selection looking unresponsive.
         this.lockActiveTurnForNavigation(session);
         this.freezeTimelineUi(session);
-        this.setNavigationStatus('正在定位消息…', session);
         // Disable browser anchoring before React changes the virtual-list
         // placeholders.  This is deliberately earlier than the animation.
         this.lockScrollAnchoring();
         session.anchoringLocked = true;
+        if (localPlan) {
+            this.startNearbyVirtualReveal(session, localPlan);
+            return;
+        }
+        this.startNativeVirtualReveal(session);
+    }
+
+    getNearbyRevealPlan(targetId, targetIndex) {
+        const container = this.scrollContainer;
+        if (!container || container.clientHeight <= 0) return null;
+        const viewport = container.getBoundingClientRect();
+        const focus = viewport.top + this.getScrollFocusOffset();
+        const maxDistance = container.clientHeight * 1.5;
+        const targetTurn = this.pageAdapter.getMountedTurn(this.conversationContainer, targetId);
+        if (targetTurn) {
+            const rect = targetTurn.getBoundingClientRect();
+            const delta = rect.top - focus;
+            // A nearby keyed shell can guide movement, but never proves arrival.
+            if (rect.width > 0 && rect.height > 0 && Math.abs(delta) <= maxDistance) {
+                return { direction: Math.sign(delta), maxDistance,
+                    anchorId: targetId, anchorEdge: 'start' };
+            }
+        }
+        const previousId = this.markers[targetIndex - 1]?.id;
+        const previousTurn = previousId && this.pageAdapter.getMountedTurn(this.conversationContainer, previousId);
+        const previousBubble = this.pageAdapter.getUserTextRoot(previousTurn);
+        if (previousBubble) {
+            const rect = previousTurn.getBoundingClientRect();
+            const bubbleRect = previousBubble.getBoundingClientRect();
+            const delta = rect.bottom + Math.max(0, bubbleRect.top - rect.top) - focus;
+            if (rect.width > 0 && rect.height > 0 && delta > 1
+                && rect.top <= focus + container.clientHeight / 2 && rect.bottom >= focus) {
+                // The full current turn (question + answer) already supplies a
+                // live boundary for its next neighbour. Use it as a provisional
+                // destination instead of searching at a viewport-based speed.
+                return { direction: 1, maxDistance: Math.max(maxDistance, delta + container.clientHeight),
+                    anchorId: previousId, anchorEdge: 'end' };
+            }
+        }
+        const order = new Map(this.markers.map((marker, index) => [marker.id, index]));
+        let nearest = null;
+        for (const turn of this.pageAdapter.getMountedUserTurns(this.conversationContainer)) {
+            const index = order.get(this.pageAdapter.getTurnIdFromElement(turn));
+            const rect = turn.getBoundingClientRect();
+            if (index === undefined || rect.width <= 0 || rect.height <= 0) continue;
+            const distance = Math.max(rect.top - focus, focus - rect.bottom, 0);
+            if (!nearest || distance < nearest.distance) nearest = { index, distance };
+        }
+        // Marker order only chooses a direction. Physical travel and time are
+        // bounded, so an adjacent turn after a long answer cannot cause a blind jump.
+        if (!nearest || nearest.distance > container.clientHeight / 2
+            || Math.abs(targetIndex - nearest.index) > 2 || targetIndex === nearest.index) return null;
+        return { direction: Math.sign(targetIndex - nearest.index), maxDistance };
+    }
+
+    startNearbyVirtualReveal(session, plan) {
+        const container = this.scrollContainer;
+        session.localReveal = true;
+        const started = performance.now();
+        session.motionStartedAt = started;
+        let previous = started;
+        let previousEased = 0;
+        let traveled = 0;
+        this.diagnostics.record('nearby-reveal-start', {
+            requestId: session.requestId, targetId: session.targetId,
+            strategy: session.strategy, scrollTop: container.scrollTop
+        });
+        const tick = now => {
+            session.localRevealRafId = null;
+            if (!this.isPendingVirtualReveal(session) || session.completing
+                || this.destroyed || this.scrollContainer !== container) return;
+            if (this.completePendingVirtualJump()) return;
+            if (now - started >= 1200 || traveled >= plan.maxDistance) {
+                session.localReveal = false;
+                this.diagnostics.record('nearby-reveal-fallback', {
+                    requestId: session.requestId, targetId: session.targetId,
+                    strategy: 'progressive-scroll', reason: 'nearby-budget-exhausted', scrollTop: container.scrollTop
+                });
+                // Continue from where natural scrolling stopped; never rewind.
+                this.startProgressiveVirtualReveal(session, 'nearby-budget-exhausted');
+                return;
+            }
+            const elapsed = Math.max(0, Math.min(32, now - previous));
+            previous = now;
+            const anchor = plan.anchorId && this.pageAdapter.getMountedTurn(this.conversationContainer, plan.anchorId);
+            const rect = anchor?.getBoundingClientRect();
+            if (rect?.width > 0 && rect.height > 0) {
+                const bubble = this.pageAdapter.getUserTextRoot(anchor);
+                const bubbleOffset = bubble ? Math.max(0, bubble.getBoundingClientRect().top - rect.top) : 0;
+                const edge = plan.anchorEdge === 'end' ? rect.bottom + bubbleOffset : rect.top;
+                const target = this.clampScrollTop(edge - container.getBoundingClientRect().top
+                    - this.getScrollFocusOffset() + container.scrollTop);
+                const eased = NavigationControllerApi.easeProgress(Math.min(1, (now - started) / 600));
+                const before = container.scrollTop;
+                container.scrollTop = NavigationControllerApi.interpolateRemaining(before, target, previousEased, eased);
+                traveled += Math.abs(container.scrollTop - before);
+                previousEased = eased;
+                session.localRevealRafId = requestAnimationFrame(tick);
+                return;
+            }
+            const speed = container.clientHeight / 600;
+            const distance = Math.min(plan.maxDistance - traveled,
+                speed * elapsed * Math.min(1, (now - started) / 100));
+            const before = container.scrollTop;
+            container.scrollTop = before + plan.direction * distance;
+            traveled += Math.abs(container.scrollTop - before);
+            session.localRevealRafId = requestAnimationFrame(tick);
+        };
+        session.localRevealRafId = requestAnimationFrame(tick);
+    }
+
+    startNativeVirtualReveal(session) {
+        if (!this.isPendingVirtualReveal(session) || session.completing) return;
+        session.strategy = 'virtual-list-key';
+        session.nativeRevealRequested = true;
+        session.originScrollTop = Number(this.scrollContainer?.scrollTop) || 0;
+        this.setNavigationStatus('正在定位消息…', session);
         this.startVirtualJumpScrollGuard(session);
-        this.pageAdapter.blockRevealScroll({ targetId, requestId, sessionId: requestId });
+        this.pageAdapter.blockRevealScroll({ targetId: session.targetId,
+            requestId: session.requestId, sessionId: session.requestId });
         this.requestFiberVirtualJump(session);
     }
 
@@ -1344,7 +1524,7 @@ class TimelineManager {
 
     holdVirtualJumpOrigin(session) {
         const container = session?.guardContainer;
-        if (!container || container !== this.scrollContainer) return;
+        if (!session?.guardActive || !container || container !== this.scrollContainer) return;
         const origin = Number(session.originScrollTop) || 0;
         if (Math.abs((Number(container.scrollTop) || 0) - origin) > 0.5) container.scrollTop = origin;
     }
@@ -1370,6 +1550,7 @@ class TimelineManager {
 
     stopVirtualJumpScrollGuard(session) {
         if (!session) return;
+        this.holdVirtualJumpOrigin(session);
         session.guardActive = false;
         if (session.guardContainer && session.guardOnScroll) {
             try { session.guardContainer.removeEventListener('scroll', session.guardOnScroll); } catch {}
@@ -1379,7 +1560,7 @@ class TimelineManager {
             try { cancelAnimationFrame(session.guardRafId); } catch {}
             session.guardRafId = null;
         }
-        this.holdVirtualJumpOrigin(session);
+        session.guardContainer = null;
     }
 
     requestFiberVirtualJump(session) {
@@ -1440,6 +1621,8 @@ class TimelineManager {
     startProgressiveVirtualReveal(session, reason) {
         const container = this.scrollContainer;
         if (!container || container.clientHeight <= 0 || !this.isPendingVirtualReveal(session)) return false;
+        if (session.progressiveRafId != null) cancelAnimationFrame(session.progressiveRafId);
+        session.progressiveRafId = null;
         // Release only the failed page request. The extension keeps the same
         // navigation owner, selected target, cancellation hooks and UI freeze.
         for (const timer of this.virtualJumpTimers) clearTimeout(timer);
@@ -1449,7 +1632,7 @@ class TimelineManager {
         this.pageAdapter.cancelReveal(session.requestId);
         session.progressive = true;
         session.strategy = 'progressive-scroll';
-        session.progressiveDeadline = Date.now() + 45000;
+        session.progressiveDeadline ||= Date.now() + 45000;
         session.progressiveProgressAt = Date.now();
         session.progressiveSignature = '';
         this.diagnostics.record('progressive-reveal-start', {
@@ -1457,7 +1640,9 @@ class TimelineManager {
             targetId: session.targetId, targetIndex: session.targetIndex,
             strategy: session.strategy, reason
         });
-        const advance = () => {
+        let previousFrame = performance.now();
+        const advance = now => {
+            session.progressiveRafId = null;
             if (!this.isPendingVirtualReveal(session) || session.completing) return;
             if (this.destroyed || this.conversationId !== this.extractConversationIdFromPath(location.pathname)) return;
             if (this.scrollContainer !== container) {
@@ -1486,6 +1671,7 @@ class TimelineManager {
                 this.abortVirtualJump(session);
                 return;
             }
+            const previousDirection = session.progressiveDirection;
             if (nearest) session.progressiveDirection = targetIndex < nearest.index ? -1 : 1;
             const liveTarget = this.resolvePendingJumpTarget({ targetId: session.targetId })?.targetElement;
             const targetDelta = liveTarget?.getClientRects().length
@@ -1495,13 +1681,32 @@ class TimelineManager {
                 // to the target turn, with its user bubble above the screen.
                 session.progressiveDirection = Math.sign(targetDelta);
             }
+            if (!liveTarget && previousDirection
+                && previousDirection !== session.progressiveDirection) {
+                // Traversing the target's order interval without mounting it
+                // means natural scrolling alone cannot reveal this row. Do not
+                // oscillate between its two retained neighbours until timeout.
+                if (session.nativeRevealRequested) {
+                    session.failureReason = 'target-skipped-after-native-reveal';
+                    this.abortVirtualJump(session);
+                    return;
+                }
+                session.progressive = false;
+                this.startNativeVirtualReveal(session);
+                return;
+            }
             const signature = `${container.scrollTop}:${container.scrollHeight}:${ids.join(',')}`;
             if (signature !== session.progressiveSignature) {
                 session.progressiveSignature = signature;
                 session.progressiveProgressAt = Date.now();
             }
             if (Date.now() >= session.progressiveDeadline
-                || Date.now() - session.progressiveProgressAt >= 6000) {
+                || Date.now() - session.progressiveProgressAt >= (session.nativeRevealRequested ? 6000 : 1200)) {
+                if (!session.nativeRevealRequested && Date.now() < session.progressiveDeadline) {
+                    session.progressive = false;
+                    this.startNativeVirtualReveal(session);
+                    return;
+                }
                 session.failureReason = Date.now() >= session.progressiveDeadline
                     ? 'progressive-reveal-timeout' : 'progressive-history-stalled';
                 this.abortVirtualJump(session);
@@ -1510,27 +1715,32 @@ class TimelineManager {
             if (session.progressiveDirection) {
                 // Move through real viewports so the site's own history loader
                 // and virtualizer run. Never claim success at an estimated offset.
-                const step = Math.max(160, container.clientHeight * 0.8);
+                const elapsed = Math.max(0, Math.min(32, now - previousFrame));
+                const step = container.clientHeight * 3 * elapsed / 1000;
                 const distance = Number.isFinite(targetDelta) ? Math.min(step, Math.abs(targetDelta)) : step;
                 container.scrollTop += session.progressiveDirection * distance;
             }
-            this.scheduleVirtualJumpTimer(advance, 120);
+            previousFrame = now;
+            session.progressiveRafId = requestAnimationFrame(advance);
         };
-        this.scheduleVirtualJumpTimer(advance, 0);
+        session.progressiveRafId = requestAnimationFrame(advance);
         return true;
     }
 
     resumeRevealAfterTargetRecycle(session, container) {
         if (this.destroyed || this.scrollContainer !== container || container.clientHeight <= 0
             || !this.isCurrentVirtualJump(session) || this.virtualJumpSession !== session
-            || !this.markerMap.has(session.targetId) || (session.revealRetries || 0) >= 1) return false;
+            || !this.markerMap.has(session.targetId) || (session.revealRetries || 0) >= 3
+            || (session.progressiveDeadline && Date.now() >= session.progressiveDeadline)) return false;
         // Virtualizers may release a temporarily pinned target as scrolling
         // starts. Keep this click's owner and continue from the current viewport.
+        const previousState = session.state;
         this.navigationController.returnToReveal(session, { strategy: 'progressive-scroll' });
         session.revealRetries = (session.revealRetries || 0) + 1;
         session.completing = false;
         session.handoffStarted = false;
-        session.guardContainer = null;
+        // Keep the guard root until startProgressiveVirtualReveal removes its
+        // listener; ready-state recovery can still own an active native guard.
         // Transfer the animation's existing anchoring lock to reveal cleanup.
         session.anchoringLocked = true;
         this.pendingVirtualJumpId = session.targetId;
@@ -1538,7 +1748,8 @@ class TimelineManager {
         this.suppressActiveUntil = Number.POSITIVE_INFINITY;
         this.freezeTimelineUi(session);
         this.setNavigationStatus('正在定位消息…', session);
-        return this.startProgressiveVirtualReveal(session, 'animation-target-recycled');
+        return this.startProgressiveVirtualReveal(session,
+            previousState === 'ready' ? 'handoff-target-recycled' : 'animation-target-recycled');
     }
 
     handleVirtualJumpStabilized(detail) {
@@ -1573,6 +1784,10 @@ class TimelineManager {
         const targetId = session.targetId;
         const resolved = this.resolvePendingJumpTarget({ targetId });
         if (!resolved?.targetElement) {
+            // Native reveal can mount a key for only one frame while the list
+            // replaces its placeholders. Losing it during ready->animation is
+            // recoverable just like losing it during animation.
+            if (this.resumeRevealAfterTargetRecycle(session, this.scrollContainer)) return;
             session.failureReason = 'target-not-mounted';
             return this.abortVirtualJump(session);
         }
@@ -1582,6 +1797,8 @@ class TimelineManager {
         this.clearVirtualJumpPreparation(session);
         this.smoothScrollTo(resolved.targetElement, 600, {
             navigationSession: session,
+            animationElapsedMs: session.motionStartedAt == null ? 0
+                : Math.min(480, performance.now() - session.motionStartedAt),
             targetId,
             correctAfterAnimation: false,
             syncTimelineCursor: true,
@@ -1683,6 +1900,13 @@ class TimelineManager {
         const targetId = String(this.pendingVirtualJumpId || '').trim();
         const resolved = this.resolvePendingJumpTarget({ targetId });
         if (!resolved?.targetElement) return false;
+        if (session.localReveal) {
+            const rect = resolved.targetElement.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) return false;
+            // A naturally mounted bubble is already a measurable destination,
+            // even in overscan. Waiting until it enters the viewport adds an
+            // unnecessary search phase before the actual alignment animation.
+        }
         if (session.progressive) {
             const rect = resolved.targetElement.getBoundingClientRect();
             const viewport = this.scrollContainer.getBoundingClientRect();
@@ -1768,6 +1992,10 @@ class TimelineManager {
             this.updateSlider();
         };
         const finish = () => {
+            // A short resumed animation can finish before the debounced DOM
+            // rebuild. Never release active-node suppression with disconnected
+            // marker references and fabricated fallback positions.
+            this.refreshMountedMarkerReferences();
             this.isScrolling = false;
             if (options.correctAfterAnimation !== false) {
                 this.correctScrollPositionNow(targetElement, 6);
@@ -1793,9 +2021,13 @@ class TimelineManager {
         };
         const started = this.navigationController.animate(navigationSession, {
             duration,
+            elapsedMs: options.animationElapsedMs,
+            missingTargetGraceMs: 120,
+            settleFrames: 3,
+            settleTimeoutMs: 1200,
             readStart: () => Number(container?.scrollTop),
             readTarget: () => this.scrollContainer === container
-                ? this.getTargetScrollTop(resolveAnimationTarget()) : NaN,
+                ? this.getReachableScrollTop(resolveAnimationTarget()) : NaN,
             isValid: () => this.scrollContainer === container && !!resolveAnimationTarget()?.isConnected,
             onInvalid: session => this.resumeRevealAfterTargetRecycle(session, container),
             write: (position, progress) => {
@@ -1816,8 +2048,9 @@ class TimelineManager {
                     this.updateActiveDotUI();
                 }
                 if (this.virtualJumpSession === navigationSession) {
-                    this.cancelVirtualJump({ reason: 'animation-owner-invalid' });
+                    this.cancelVirtualJump({ reason: failedSession?.reason || 'animation-owner-invalid' });
                 }
+                this.setNavigationStatus('未能定位这条消息，请刷新页面后重试', null, 4000);
                 this.scheduleScrollSync();
             }
         });
@@ -1826,9 +2059,12 @@ class TimelineManager {
 
     correctScrollPositionNow(targetElement, maxWrites = 6) {
         if (!this.scrollContainer || !targetElement) return false;
+        const targetId = this.pageAdapter.getTurnIdFromElement(targetElement);
         let wrote = false;
         for (let i = 0; i < maxWrites; i++) {
-            const targetTop = this.getTargetScrollTop(targetElement);
+            if (targetId) targetElement = this.resolvePendingJumpTarget({ targetId })?.targetElement;
+            if (!targetElement?.isConnected) break;
+            const targetTop = this.getReachableScrollTop(targetElement);
             if (!Number.isFinite(targetTop)) break;
             const delta = targetTop - this.scrollContainer.scrollTop;
             if (Math.abs(delta) <= 1) break;
@@ -1837,6 +2073,17 @@ class TimelineManager {
             try { targetElement.getBoundingClientRect(); } catch {}
         }
         return wrote;
+    }
+
+    getReachableScrollTop(targetElement) {
+        return this.clampScrollTop(this.getTargetScrollTop(targetElement));
+    }
+
+    clampScrollTop(top) {
+        if (!Number.isFinite(top) || !this.scrollContainer) return NaN;
+        const extent = Math.max(0, this.scrollContainer.scrollHeight - this.scrollContainer.clientHeight);
+        const reversed = getComputedStyle(this.scrollContainer).flexDirection === 'column-reverse';
+        return reversed ? Math.max(-extent, Math.min(0, top)) : Math.max(0, Math.min(extent, top));
     }
 
     beginScrollCorrection(targetElement, options = {}) {
@@ -1852,13 +2099,14 @@ class TimelineManager {
 
         const tick = () => {
             if (session !== this.scrollCorrectionSession || !this.scrollContainer) return;
+            if (wantedTurnId) targetElement = this.resolvePendingJumpTarget({ targetId: wantedTurnId })?.targetElement;
             if (!targetElement?.isConnected) {
                 this.scrollCorrectionRafId = null;
                 this.suppressActiveUntil = 0;
                 this.unlockScrollAnchoring();
                 return;
             }
-            const targetTop = this.getTargetScrollTop(targetElement);
+            const targetTop = this.getReachableScrollTop(targetElement);
             if (!Number.isFinite(targetTop)) {
                 this.scrollCorrectionRafId = null;
                 this.suppressActiveUntil = 0;
@@ -2079,20 +2327,19 @@ class TimelineManager {
     hideTooltip(immediate = false) {
         if (!this.ui.tooltip) return;
         const doHide = () => {
+            this.tooltipHideTimer = null;
             const dot = this.currentTooltipDot;
-            try {
-                if (!immediate && dot && (dot.matches(':hover') || document.activeElement === dot || dot.contains(document.activeElement))) {
-                    this.tooltipHideTimer = null;
-                    return;
-                }
-            } catch {}
+            // A pointer click can leave DOM focus on a dot after the mouse leaves.
+            if (!immediate && dot?.matches(':hover, :focus-visible')) return;
+            if (this.showRafId !== null) cancelAnimationFrame(this.showRafId);
+            this.showRafId = null;
             this.ui.tooltip.classList.remove('visible');
             this.ui.tooltip.setAttribute('aria-hidden', 'true');
             this.currentTooltipDot = null;
-            this.tooltipHideTimer = null;
+            this.positionNavigationStatus();
         };
+        if (this.tooltipHideTimer !== null) clearTimeout(this.tooltipHideTimer);
         if (immediate) return doHide();
-        try { if (this.tooltipHideTimer) { clearTimeout(this.tooltipHideTimer); } } catch {}
         this.tooltipHideTimer = setTimeout(doHide, this.tooltipHideDelay);
     }
 
@@ -2145,6 +2392,7 @@ class TimelineManager {
         tip.style.left = `${left}px`;
         tip.style.top = `${top}px`;
         tip.setAttribute('data-placement', placement);
+        this.positionNavigationStatus();
     }
 
     // Refresh the currently visible tooltip for a given dot in place (no hide/show flicker)
@@ -2329,6 +2577,7 @@ class TimelineManager {
         if (localVersion !== this.markersVersion) return; // stale pass, abort
         if (frag.childNodes.length) this.ui.trackContent.appendChild(frag);
         this.visibleRange = { start, end };
+        if (this.currentTooltipDot && !this.currentTooltipDot.isConnected) this.hideTooltip(true);
         // keep slider in sync with timeline scroll
         this.updateSlider();
     }
@@ -2893,7 +3142,7 @@ function handleUrlChange() {
         // Delay slightly to allow DOM to settle; re-check path before init
         initTimerId = setTimeout(() => {
             initTimerId = null;
-            if (isConversationRoute() && (timelineActive && providerEnabled)) initializeTimeline();
+            if (isConversationRoute() && timelineActive && providerEnabled && !timelineManagerInstance) initializeTimeline();
         }, 300);
     } else {
         if (timelineManagerInstance) {
@@ -2908,25 +3157,25 @@ function handleUrlChange() {
     }
 }
 
-const initialObserver = new MutationObserver(() => {
-    if (PageAdapterApi.hasMountedTurns(document)) {
-        if (!timelineManagerInstance && isConversationRoute() && (timelineActive && providerEnabled)) { initializeTimeline(); }
-        try { initialObserver.disconnect(); } catch {}
-        // Create a single managed pageObserver
-        pageObserver = new MutationObserver(() => {
-            handleUrlChange();
-            if (timelineManagerInstance?.conversationContainer && !timelineManagerInstance.conversationContainer.isConnected) {
-                timelineManagerInstance.ensureContainersUpToDate();
-            }
-        });
-        try { pageObserver.observe(document.body, { childList: true, subtree: true }); } catch {}
-        attachRouteListenersOnce();
+pageObserver = new MutationObserver(records => {
+    handleUrlChange();
+    const manager = timelineManagerInstance;
+    const root = manager?.conversationContainer;
+    if (!root) return;
+    // A one-turn conversation can initially bind to that row's wrapper.
+    // Subsequent turns may mount beside it while the wrapper stays connected.
+    const selector = PageAdapterApi.TURN_SELECTOR;
+    if (!root.isConnected || records.some(record => !root.contains(record.target)
+        && (record.type === 'attributes' ? record.target.matches(selector)
+            : Array.from(record.addedNodes).some(node => node.nodeType === 1
+                && (node.matches(selector) || node.querySelector(selector)))))) {
+        manager.ensureContainersUpToDate();
     }
 });
-try { initialObserver.observe(document.body, { childList: true, subtree: true }); } catch {}
-// A loaded or cached page need not mutate again after content-script injection.
+pageObserver.observe(document.body, { childList: true, subtree: true,
+    attributes: true, attributeFilter: ['data-turn-key'] });
 attachRouteListenersOnce();
-if (isConversationRoute() && PageAdapterApi.hasMountedTurns(document)) initializeTimeline();
+if (isConversationRoute()) initializeTimeline();
 
 // Read initial toggles (new keys only) and react to changes
 try {
@@ -2945,7 +3194,7 @@ try {
         try { document.querySelector('.timeline-left-slider')?.remove(); } catch {}
         try { document.getElementById('chatgpt-timeline-tooltip')?.remove(); } catch {}
       } else {
-        if (isConversationRoute() && PageAdapterApi.hasMountedTurns(document)) {
+        if (isConversationRoute() && !timelineManagerInstance) {
           initializeTimeline();
         }
       }
@@ -2972,7 +3221,7 @@ try {
         try { document.querySelector('.timeline-left-slider')?.remove(); } catch {}
         try { document.getElementById('chatgpt-timeline-tooltip')?.remove(); } catch {}
       } else {
-        if (isConversationRoute() && PageAdapterApi.hasMountedTurns(document)) {
+        if (isConversationRoute() && !timelineManagerInstance) {
           initializeTimeline();
         }
       }

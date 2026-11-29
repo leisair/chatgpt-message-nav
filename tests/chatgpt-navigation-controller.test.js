@@ -81,6 +81,18 @@ run('navigation follows the single successful state path', () => {
   ]);
 });
 
+run('a target lost between ready and animation returns to reveal under the same request', () => {
+  const { controller } = createController();
+  const { session } = controller.start({conversationId:'c',targetId:'u2',targetIndex:1});
+  controller.markReady(session);
+  assert.equal(controller.returnToReveal(session), session);
+  assert.equal(session.state, 'revealing');
+  assert.equal(controller.getCurrent(), session);
+  controller.markReady(session);
+  controller.markAnimating(session);
+  controller.complete(session);
+});
+
 run('a new click cancels the previous request before starting', () => {
   const { controller, transitions } = createController();
   const first = controller.start({
@@ -337,4 +349,109 @@ run('an invalid animation owner fails instead of completing against a replaced c
   assert.equal(controller.getCurrent(), null);
   assert.deepEqual(writes, [], 'a removed animation target cannot reach the scroll writer');
   assert.equal(scheduler.size(), 0);
+});
+
+run('settling ignores a one-frame layout spike and completes only at the live target', () => {
+  const scheduler = createFrameScheduler();
+  const controller = new NavigationSessionController({
+    requestFrame: callback => scheduler.request(callback), cancelFrame: id => scheduler.cancel(id)
+  });
+  const { session } = controller.start({conversationId:'c',targetId:'u2',targetIndex:1});
+  let position = 500;
+  let target = 100;
+  const writes = [];
+  controller.animate(session, {duration:100, settleFrames:3,
+    readStart:()=>position, readTarget:()=>target,
+    write:value=>{ position=value; writes.push(value); }});
+  scheduler.step(0);
+  scheduler.step(100);
+  // Finish approaching the destination, then introduce a transient estimate.
+  for (let time = 116; time < 500 && position !== 100; time += 16) scheduler.step(time);
+  assert.equal(position, 100);
+  target = -400;
+  scheduler.step(500);
+  target = 100;
+  scheduler.step(516);
+  assert.equal(position, 100, 'a one-frame estimate never moves the viewport');
+  assert.equal(session.state, 'animating', 'completion waits for fresh stable geometry');
+  scheduler.step(532);
+  scheduler.step(548);
+  scheduler.step(564);
+  assert.equal(session.state, 'completed');
+  assert.ok(writes.every(value => value >= 100));
+});
+
+run('unreachable geometry fails within the settling deadline instead of reporting success', () => {
+  const scheduler = createFrameScheduler();
+  const controller = new NavigationSessionController({
+    requestFrame: callback => scheduler.request(callback), cancelFrame: id => scheduler.cancel(id)
+  });
+  const { session } = controller.start({conversationId:'c',targetId:'u2',targetIndex:1});
+  controller.animate(session, {duration:0, settleFrames:3, settleTimeoutMs:100,
+    readStart:()=>0, readTarget:()=>100, write:()=>{}});
+  scheduler.step(0);
+  scheduler.step(100);
+  assert.equal(session.state, 'failed');
+  assert.equal(session.reason, 'animation-layout-unstable');
+  assert.equal(scheduler.size(), 0);
+});
+
+run('manual cancellation during the remount grace period removes all future writes', () => {
+  const scheduler = createFrameScheduler();
+  const controller = new NavigationSessionController({
+    requestFrame: callback => scheduler.request(callback), cancelFrame: id => scheduler.cancel(id)
+  });
+  const { session } = controller.start({conversationId:'c',targetId:'u2',targetIndex:1});
+  const writes = [];
+  controller.animate(session, {duration:600, missingTargetGraceMs:120,
+    readStart:()=>500, readTarget:()=>100, isValid:()=>false, write:value=>writes.push(value)});
+  scheduler.step(0);
+  scheduler.step(60);
+  assert.equal(session.state, 'animating');
+  controller.cancel(session, 'manual-input');
+  scheduler.step(200);
+  assert.deepEqual(writes, []);
+  assert.equal(scheduler.size(), 0);
+});
+
+run('animation follows the remaining viewport distance after the scroll coordinate origin shifts', () => {
+  const scheduler = createFrameScheduler();
+  const controller = new NavigationSessionController({
+    requestFrame: callback => scheduler.request(callback), cancelFrame: id => scheduler.cancel(id)
+  });
+  const { session } = controller.start({conversationId:'c',targetId:'u2',targetIndex:1});
+  let position = 1000;
+  let target = 0;
+  controller.animate(session, {duration:600, readStart:()=>position, readTarget:()=>target,
+    write:value=>{position=value;}});
+  scheduler.step(0);
+  scheduler.step(300);
+  assert.equal(position, 500);
+  // Placeholder resizing shifts both absolute coordinates but leaves the
+  // target's viewport-relative distance unchanged at -500 px.
+  position += 4000;
+  target += 4000;
+  scheduler.step(450);
+  assert.ok(position >= target && position <= 4500, `origin change must not overshoot: ${position}`);
+  assert.equal(position, 4125);
+  scheduler.step(600);
+  assert.equal(position, target);
+});
+
+run('materialization hands off elapsed easing progress without restarting the animation', () => {
+  const scheduler = createFrameScheduler();
+  const controller = new NavigationSessionController({
+    requestFrame: callback => scheduler.request(callback), cancelFrame: id => scheduler.cancel(id)
+  });
+  const { session } = controller.start({conversationId:'c',targetId:'u2',targetIndex:1});
+  let position = 500;
+  controller.animate(session, {duration:600, elapsedMs:300,
+    readStart:()=>position, readTarget:()=>0, write:value=>{position=value;}});
+  scheduler.step(0);
+  assert.equal(position, 500, 'handoff retains the current viewport');
+  scheduler.step(150);
+  assert.equal(position, 125, 'the second half continues the same easing curve');
+  scheduler.step(300);
+  assert.equal(position, 0);
+  assert.equal(session.state, 'completed', 'only the remaining 300 ms is needed');
 });

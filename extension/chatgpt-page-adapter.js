@@ -16,7 +16,7 @@
     bridgeDiagnostic: 'timeline-bridge-diagnostic'
   });
   const TURN_SELECTOR = '[data-turn-key]';
-  const USER_BUBBLE_SELECTOR = '[data-user-message-bubble="true"]';
+  const USER_BUBBLE_SELECTOR = '[data-user-message-bubble="true"], [data-user-message-bubble=""]';
   const USER_SEARCH_UNIT_SELECTOR = '[data-chatgpt-search-unit-key]';
   const MODERN_CONVERSATION_ROOT_SELECTOR = '[data-thread-user-message-navigation-content], [data-chatgpt-conversation-selection-target]';
 

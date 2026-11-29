@@ -115,7 +115,12 @@ async function main() {
     await page.evaluate(()=>{ChatGPTTimelineAPI.jumpToTurn('u1');document.dispatchEvent(new WheelEvent('wheel',{bubbles:true,deltaY:20}));});
     await page.waitForFunction(()=>ChatGPTTimelineAPI.getDiagnostics().some(e=>e.reason==='manual-input'));
     assert.equal(await page.evaluate(()=>fixture.pending()),null,'manual input releases virtual-key ownership');
-    assert.equal(await page.evaluate(()=>ChatGPTTimelineAPI.getState().activeTurnId),'u3');
+    const cancelledState = await page.evaluate(() => ({active:ChatGPTTimelineAPI.getState().activeTurnId,
+      top:timelineManagerInstance.scrollContainer.scrollTop,
+      positions:timelineManagerInstance.markerScrollPositions,
+      cached:timelineManagerInstance.markers.map(m=>[m.id,!!m.element?.isConnected]),
+      events:ChatGPTTimelineAPI.getDiagnostics().slice(-15)}));
+    assert.equal(cancelledState.active,'u3',JSON.stringify(cancelledState));
 
     await page.evaluate(()=>{fixture.failNextReveal();ChatGPTTimelineAPI.jumpToTurn('u1');});
     await page.waitForFunction(()=>ChatGPTTimelineAPI.getDiagnostics().some(e=>e.event==='progressive-reveal-start'));

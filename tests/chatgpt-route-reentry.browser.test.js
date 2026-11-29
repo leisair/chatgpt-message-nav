@@ -16,7 +16,8 @@ async function main() {
     const page = await browser.newPage();
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    await page.goto(`http://127.0.0.1:${server.address().port}/c/modern-fixture`);
+    await page.goto(`http://127.0.0.1:${server.address().port}/`);
+    await page.evaluate(() => document.querySelector('#conversation').replaceChildren());
     await page.addStyleTag({ path: path.join(__dirname, '../extension/styles-chatgpt.css') });
     for (const script of ['chatgpt-conversation-utils.js', 'fiber-bridge-chatgpt.js',
       'chatgpt-initial-jump-utils.js', 'chatgpt-navigation-controller.js',
@@ -33,6 +34,10 @@ async function main() {
       assert.equal(await page.locator('.chatgpt-timeline-bar').count(), 1);
       assert.equal(await page.locator('.chatgpt-timeline-bar').isVisible(), true);
     }
+    await page.evaluate(() => {
+      history.pushState({}, '', '/c/modern-fixture');
+      fixture.mount(['u4', 'u5']);
+    });
     await expectTimeline('modern-fixture', ['u4', 'u5']);
     await page.evaluate(() => {
       window.cachedA = document.querySelector('#conversation');
@@ -82,6 +87,27 @@ async function main() {
       history.pushState({}, '', '/c/recycled-before-route');
     });
     await expectTimeline('recycled-before-route', ['committed0', 'committed1']);
+    await page.evaluate(() => {
+      history.pushState({}, '', '/');
+      document.querySelector('#scroll-root').replaceChildren();
+    });
+    await page.evaluate(() => {
+      history.pushState({}, '', '/c/new-chat');
+      const row = document.createElement('section');
+      row.innerHTML = '<article data-turn-key="first"><div data-user-message-bubble>First</div></article>';
+      document.querySelector('#scroll-root').append(row);
+    });
+    await expectTimeline('new-chat', ['first']);
+    assert.equal(await page.evaluate(() => timelineManagerInstance.scrollContainer.id), 'scroll-root');
+    await page.evaluate(() => {
+      for (const id of ['second', 'third']) {
+        const row = document.createElement('section');
+        row.innerHTML = '<article><div data-user-message-bubble>Next question</div></article>';
+        document.querySelector('#scroll-root').append(row);
+        row.firstChild.dataset.turnKey = id;
+      }
+    });
+    await expectTimeline('new-chat', ['first', 'second', 'third']);
     assert.deepEqual(errors, []);
     console.log('ok - repeated cached conversation returns and recycled turn nodes restore one timeline');
   } finally {

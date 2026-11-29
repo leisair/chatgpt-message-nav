@@ -7,10 +7,11 @@ headless fixtures; do not operate a user's logged-in browser unless requested.
 
 For changes to generic navigation interactions or storage logic, inspect the
 sibling `grok-message-nav` project and record one result in the change notes:
-`已同步 / 不适用 / 待同步` (synced / not applicable / pending), with a reason or commit.
+`synced / not applicable / pending`, with a reason or commit.
 Platform-specific DOM, routing and virtualization compatibility fixes are independent.
 Do not add a shared core until repeated synchronization work justifies it.
 Never commit signing keys, local browser data or generated packages.
+Do not package the extension before user acceptance.
 Do not create releases, publish tags or submit to an extension store without a request.
 Use subagents only with the user's explicit consent for the current task; otherwise
 work serially. Isolate worker writes in separate worktrees if delegation is authorized.

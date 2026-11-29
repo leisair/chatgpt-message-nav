@@ -261,3 +261,25 @@ signing key, development dependencies, maintained regression tests and four
 live/performance evidence files remain. Source is uncommitted; no push or
 automatic installation was performed. Installation of the newly packaged
 archives has not been separately tested.
+
+### Navigation status and marker previews
+
+The ChatGPT navigation status moves away from an overlapping marker preview.
+The paged conversation fixture clicks the last timeline marker from the top
+and checks that the status and preview have separate bounds during the reveal.
+Grok synchronization is **not applicable** because the Grok timeline has no
+separate navigation status overlay.
+
+Marker previews dismiss when the pointer leaves a clicked dot, including during
+history loading. Keyboard focus still opens a preview. Removing its anchor
+during marker virtualization also dismisses it. The paged fixture verifies
+pointer dismissal on upward and downward jumps and preview on Tab focus.
+Grok synchronization is **pending** because its tooltip still treats pointer
+focus as a reason to keep the preview visible. This change is in the ChatGPT
+checkout.
+
+### New chats and interrupted searches (2026-11-23)
+
+The timeline waits for the first turn on an empty conversation route, accepts empty and true user-bubble attributes, and expands its observed root if later turns mount in sibling wrappers. After an unsuccessful native reveal, crossing a missing target's position in the message order ends the search. Rolling the wheel over a marker or pressing Escape cancels an active jump.
+
+Grok parity: pending for Escape. The sibling already cancels on wheel input over the timeline. ChatGPT's turn discovery and virtual-list fallback are platform-specific.

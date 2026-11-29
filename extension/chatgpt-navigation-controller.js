@@ -7,12 +7,23 @@
   const TERMINAL_STATES = new Set(['completed', 'cancelled', 'failed']);
   const ALLOWED_TRANSITIONS = Object.freeze({
     revealing: new Set(['ready', 'cancelled', 'failed']),
-    ready: new Set(['animating', 'cancelled', 'failed']),
+    ready: new Set(['revealing', 'animating', 'cancelled', 'failed']),
     animating: new Set(['revealing', 'completed', 'cancelled', 'failed'])
   });
 
   function cleanId(value) {
     return String(value || '').trim();
+  }
+
+  function easeProgress(progress) {
+    return progress < 0.5 ? 2 * progress * progress
+      : 1 - Math.pow(-2 * progress + 2, 2) / 2;
+  }
+
+  function interpolateRemaining(current, target, previousEased, eased) {
+    const fraction = previousEased >= 1 ? 1
+      : Math.max(0, Math.min(1, (eased - previousEased) / (1 - previousEased)));
+    return current + (target - current) * fraction;
   }
 
   class NavigationSessionController {
@@ -98,7 +109,7 @@
     }
 
     returnToReveal(candidate, patch) {
-      if (!this.isCurrent(candidate) || this.current.state !== 'animating') return null;
+      if (!this.isCurrent(candidate) || !['ready', 'animating'].includes(this.current.state)) return null;
       this.stopAnimation();
       return this.transition(candidate, 'revealing', patch);
     }
@@ -137,9 +148,8 @@
       const duration = Math.max(0, Number(options.duration) || 0);
       const ease = typeof options.ease === 'function'
         ? options.ease
-        : (progress => progress < 0.5
-          ? 2 * progress * progress
-          : 1 - Math.pow(-2 * progress + 2, 2) / 2);
+        : easeProgress;
+      const initialElapsed = Math.min(duration, Math.max(0, Number(options.elapsedMs) || 0));
       const startPosition = Number(readStart());
       const firstTarget = Number(readTarget());
       if (!Number.isFinite(startPosition) || !Number.isFinite(firstTarget)) {
@@ -151,9 +161,25 @@
       this.stopAnimation();
       this.markAnimating(session);
       let startedAt = null;
+      let previousEased = ease(duration > 0 ? initialElapsed / duration : 1);
+      let lastPosition = startPosition;
+      let missingSince = null;
+      let settledFrames = 0;
+      let settleStartedAt = null;
+      let lastSettleTarget = null;
+      const requiredSettleFrames = Math.max(0, Number(options.settleFrames) || 0);
       const frame = currentTime => {
         if (!this.isCurrent(session) || session.state !== 'animating') return;
+        const now = Number(currentTime) || 0;
         if (typeof options.isValid === 'function' && !options.isValid(session)) {
+          if (missingSince === null) missingSince = now;
+          // React can unmount and remount a nearby bubble on separate frames.
+          // Hold the current viewport briefly before escalating to history search.
+          if (now - missingSince < (Number(options.missingTargetGraceMs) || 0)) {
+            settledFrames = 0;
+            scheduleFrame();
+            return;
+          }
           if (options.onInvalid?.(session) === true
             && this.isCurrent(session) && session.state === 'revealing') return;
           if (!this.isCurrent(session)) return;
@@ -161,18 +187,57 @@
           options.onFailure?.(failed);
           return;
         }
-        if (startedAt === null) startedAt = Number(currentTime) || 0;
+        if (missingSince !== null) {
+          if (startedAt !== null) startedAt += now - missingSince;
+          missingSince = null;
+        }
+        if (startedAt === null) startedAt = now - initialElapsed;
         const elapsed = Math.max(0, (Number(currentTime) || 0) - startedAt);
         const progress = duration <= 0 ? 1 : Math.min(1, elapsed / duration);
         const liveTarget = Number(readTarget());
         const target = Number.isFinite(liveTarget) ? liveTarget : firstTarget;
+        let settlingPosition = null;
+        if (progress >= 1 && requiredSettleFrames) {
+          if (settleStartedAt === null) settleStartedAt = now;
+          const currentPosition = Number(readStart());
+          const targetChanged = lastSettleTarget !== null && Math.abs(lastSettleTarget - liveTarget) > 1;
+          const aligned = Number.isFinite(liveTarget)
+            && Math.abs(currentPosition - liveTarget) <= 1
+            && lastSettleTarget !== null && Math.abs(lastSettleTarget - liveTarget) <= 1;
+          settledFrames = aligned ? settledFrames + 1 : 0;
+          lastSettleTarget = liveTarget;
+          if (settledFrames >= requiredSettleFrames) {
+            const completed = this.complete(session);
+            options.onComplete?.(completed);
+            return;
+          }
+          if (now - settleStartedAt >= Math.max(100, Number(options.settleTimeoutMs) || 1200)) {
+            const failed = this.fail(session, 'animation-layout-unstable');
+            options.onFailure?.(failed);
+            return;
+          }
+          // Do not chase a one-frame layout estimate with an immediate snap.
+          // A persistent late layout change is approached from the current
+          // viewport while this same request still owns completion/cancellation.
+          if (targetChanged) {
+            scheduleFrame();
+            return;
+          }
+          const delta = target - currentPosition;
+          settlingPosition = Math.abs(delta) <= 2 ? target
+            : currentPosition + Math.sign(delta) * Math.max(1, Math.abs(delta) * 0.25);
+        }
         const eased = ease(progress);
+        const currentPosition = Number(readStart());
         const position = progress >= 1
-          ? target
-          : startPosition + (target - startPosition) * eased;
+          ? (settlingPosition ?? target)
+          : interpolateRemaining(Number.isFinite(currentPosition) ? currentPosition : lastPosition,
+            target, previousEased, eased);
         write(position, progress, session);
+        previousEased = eased;
+        lastPosition = position;
         options.onProgress?.(progress, session);
-        if (progress < 1) {
+        if (progress < 1 || requiredSettleFrames) {
           scheduleFrame();
           return;
         }
@@ -212,6 +277,8 @@
 
   return {
     ACTIVE_STATES,
+    easeProgress,
+    interpolateRemaining,
     NavigationSessionController
   };
 });

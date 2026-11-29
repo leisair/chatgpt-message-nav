@@ -196,15 +196,19 @@ async function main() {
       const requestId = manager.navigationController.getCurrent().requestId;
       target.remove();
       await new Promise(resolve => setTimeout(resolve, 70));
+      const waiting = manager.navigationController.getCurrent()?.requestId === requestId
+        && manager.navigationController.getCurrent()?.state === 'animating';
+      await new Promise(resolve => setTimeout(resolve, 130));
       const paused = !manager.isScrolling
         && manager.navigationController.getCurrent()?.requestId === requestId
         && manager.navigationController.getCurrent()?.state === 'revealing';
       parent.insertBefore(target, next);
       document.dispatchEvent(new WheelEvent('wheel', {deltaY:20,bubbles:true}));
-      return { paused, canceled:manager.navigationController.getCurrent() === null,
+      return { waiting, paused, canceled:manager.navigationController.getCurrent() === null,
         timers:manager.virtualJumpTimers.size };
     });
-    assert.equal(removedTarget.paused, true, 'target removal pauses the animation and resumes reveal under the same request');
+    assert.equal(removedTarget.waiting, true, 'a short remount waits without starting history search');
+    assert.equal(removedTarget.paused, true, 'persistent target removal resumes reveal under the same request');
     assert.equal(removedTarget.canceled, true, 'manual input can cancel the resumed reveal immediately');
     assert.equal(removedTarget.timers, 0);
     const stopped = await page.evaluate(async () => {
