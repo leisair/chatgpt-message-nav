@@ -37,6 +37,8 @@
         "chatgpt-highlighter-utils.js",
         "saved-library.js",
         "library-page.js",
+        "navigation-preferences.js",
+        "navigation-directory.js",
         "content-chatgpt.js",
         "content-chatgpt-highlighter.js"
       ],

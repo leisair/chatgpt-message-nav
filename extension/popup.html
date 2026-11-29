@@ -152,10 +152,23 @@ html:has(#library-view:not([hidden])) { width:370px; }
 .entry small,.library-footer { font-size:11px; color:var(--text-secondary); }
 #library-list p { color:var(--text-secondary); margin:22px 16px; }
 #library-status { margin-left:auto; }
+#nav-options { border:0; margin:3px 0 14px; padding:0; }
+#nav-options legend { font-size:12px; color:var(--text-secondary); font-weight:600; padding:0; margin:6px 0; }
+.axis-choices { display:grid; grid-template-columns:repeat(3,1fr); gap:4px; }
+.axis-choices label { position:relative; cursor:pointer; text-align:center; padding:7px 2px; border:1px solid var(--border); border-radius:7px; font-size:11px; }
+.axis-choices label:has(:checked) { border-color:var(--primary); color:var(--primary); background:color-mix(in srgb,var(--primary) 9%,transparent); }
+.axis-choices label:has(:focus-visible) { outline:2px solid var(--primary); }
+.axis-choices input { position:absolute; opacity:0; width:1px; height:1px; }
+.axis-choices i { display:block; margin:0 auto 5px; width:18px; height:20px; }
+.mini-nodes { background:radial-gradient(circle,currentColor 2px,transparent 2.5px) center 0 / 6px 7px repeat-y; }
+.mini-ruler { background:repeating-linear-gradient(0deg,currentColor 0 2px,transparent 2px 6px); }
+.axis-choices .mini-compact { width:12px; background:repeating-linear-gradient(0deg,currentColor 0 1px,transparent 1px 3px); clip-path:inset(2px 0); }
     </style>
     <script src="popup.js" defer></script>
     <script src="saved-library.js" defer></script>
     <script src="popup-library.js" defer></script>
+    <script src="navigation-preferences.js" defer></script>
+    <script src="popup-preferences.js" defer></script>
   </head>
   <body class="boot">
     <div class="app">
@@ -185,6 +198,11 @@ html:has(#library-view:not([hidden])) { width:370px; }
               </div>
             </div>
           </div>
+          <fieldset id="nav-options"><legend>导航样式</legend><div class="axis-choices">
+            <label><input type="radio" name="axisStyle" value="nodes"><i class="mini-nodes" aria-hidden="true"></i>节点</label>
+            <label><input type="radio" name="axisStyle" value="ruler"><i class="mini-ruler" aria-hidden="true"></i>普通刻度</label>
+            <label><input type="radio" name="axisStyle" value="compact"><i class="mini-compact" aria-hidden="true"></i>紧凑索引</label>
+          </div></fieldset>
           <button type="button" id="library-open">收藏库 <span aria-hidden="true">↗</span></button>
         </div>
 

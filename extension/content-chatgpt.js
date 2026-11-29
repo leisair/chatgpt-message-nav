@@ -162,6 +162,12 @@ class TimelineManager {
         
         this.injectTimelineUI();
         this.setupEventListeners();
+        if (globalThis.ChatNavDirectory) {
+            this.directory = new globalThis.ChatNavDirectory(this);
+            this.stopPreferences = globalThis.ChatNavPreferences.observe(prefs => {
+                if (this.directory.style !== prefs.axisStyle) this.directory.setStyle(prefs.axisStyle);
+            });
+        }
         this.setupObservers();
         // Force an immediate first build so dots appear without waiting for mutations
         try {
@@ -439,6 +445,7 @@ class TimelineManager {
         this.updateIntersectionObserverTargets(userTurnElements);
         // Bump version after markers are rebuilt to invalidate concurrent passes
         this.markersVersion++;
+        this.directory?.refresh();
 
         // Compute geometry and virtualize render. During a virtual jump this
         // work is deferred until the page animation finishes, preventing a
@@ -627,6 +634,7 @@ class TimelineManager {
             onDiagnostic: detail => this.diagnostics.record(`bridge-${detail.event || 'diagnostic'}`, detail)
         });
         this.onManualVirtualScrollIntent = event => {
+            if (event.target?.closest?.('.ct-directory')) return;
             if (!this.virtualJumpSession && !this.isScrolling && !this.activeNavigationLock && this.scrollCorrectionRafId === null) return;
             if (event?.type === 'touchstart' && event.target?.closest?.('.chatgpt-timeline-bar, .timeline-left-slider')) return;
             if (event?.type === 'keydown' && event.key !== 'Escape') {
@@ -754,7 +762,7 @@ class TimelineManager {
                     } catch {}
                     const p = this.computePlacementInfo(activeDot);
                     const layout = this.truncateToThreeLines(fullText, p.width, true);
-                    tip.textContent = layout.text;
+                    this.setPreviewText(layout.text, activeDot);
                     this.placeTooltipAt(activeDot, p.placement, p.width, layout.height);
                     if (this.showRafId !== null) {
                         try { cancelAnimationFrame(this.showRafId); } catch {}
@@ -2195,6 +2203,7 @@ class TimelineManager {
     }
     
     updateActiveDotUI() {
+        this.directory?.active();
         this.markers.forEach(marker => {
             marker.dotElement?.classList.toggle('active', marker.id === this.activeTurnId);
         });
@@ -2333,6 +2342,31 @@ class TimelineManager {
 
     // (Removed) Idle min-gap reapply; ChatGPT keeps min-gap solely in updateTimelineGeometry
 
+    setPreviewText(text, dot) {
+        const tip = this.ui.tooltip;
+        if (this.directory?.style !== 'ruler') {
+            tip.textContent = text;
+            tip.setAttribute('role', 'tooltip');
+            return;
+        }
+        tip.setAttribute('role', 'group');
+        let button = tip.querySelector('.ct-tip-bookmark');
+        if (!button) {
+            const label = document.createElement('span');
+            button = document.createElement('button');
+            button.className = 'ct-tip-bookmark';
+            button.type = 'button';
+            button.addEventListener('click', () => this.toggleStar(button.dataset.turnId));
+            tip.replaceChildren(label, button);
+        }
+        tip.firstElementChild.textContent = text;
+        const id = dot.dataset.targetTurnId;
+        const saved = this.starred.has(id);
+        button.dataset.turnId = id;
+        button.setAttribute('aria-label', saved ? '取消节点收藏' : '收藏节点');
+        button.setAttribute('aria-pressed', String(saved));
+    }
+
     showTooltipForDot(dot) {
         if (!this.ui.tooltip) return;
         try { if (this.tooltipHideTimer) { clearTimeout(this.tooltipHideTimer); this.tooltipHideTimer = null; } } catch {}
@@ -2350,7 +2384,7 @@ class TimelineManager {
         } catch {}
         const p = this.computePlacementInfo(dot);
         const layout = this.truncateToThreeLines(fullText, p.width, true);
-        tip.textContent = layout.text;
+        this.setPreviewText(layout.text, dot);
         this.placeTooltipAt(dot, p.placement, p.width, layout.height);
         tip.setAttribute('aria-hidden', 'false');
         if (alreadyVisibleForDot) return;
@@ -2371,7 +2405,8 @@ class TimelineManager {
             this.tooltipHideTimer = null;
             const dot = this.currentTooltipDot;
             // A pointer click can leave DOM focus on a dot after the mouse leaves.
-            if (!immediate && dot?.matches(':hover, :focus-visible')) return;
+            if (!immediate && (dot?.matches(':hover, :focus-visible')
+                || (this.directory?.style === 'ruler' && this.ui.tooltip.matches(':hover, :focus-within')))) return;
             if (this.showRafId !== null) cancelAnimationFrame(this.showRafId);
             this.showRafId = null;
             this.ui.tooltip.classList.remove('visible');
@@ -2451,7 +2486,7 @@ class TimelineManager {
         } catch {}
         const p = this.computePlacementInfo(dot);
         const layout = this.truncateToThreeLines(fullText, p.width, true);
-        tip.textContent = layout.text;
+        this.setPreviewText(layout.text, dot);
         this.placeTooltipAt(dot, p.placement, p.width, layout.height);
     }
 
@@ -2887,6 +2922,8 @@ class TimelineManager {
 
     destroy() {
         this.stopLibrary?.();
+        this.stopPreferences?.();
+        this.directory?.destroy();
         this.savedNavigation?.finish(false);
         this.destroyed = true;
         this.debouncedRecalculateAndRender.cancel();
@@ -3031,6 +3068,7 @@ class TimelineManager {
         if (!id) return;
         if (this.starred.has(id)) this.starred.delete(id); else this.starred.add(id);
         this.saveStars();
+        this.directory?.refresh();
         globalThis.ChatNavPage?.publishStar(this, id);
         const m = this.markerMap.get(id);
         if (m) {

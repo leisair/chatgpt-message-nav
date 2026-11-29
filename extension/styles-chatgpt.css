@@ -67,6 +67,60 @@ html.dark, body.dark, html[data-theme="dark"], [data-theme="dark"], [data-color-
     pointer-events: none;
 }
 
+
+.chatgpt-timeline-bar[data-nav-style="ruler"],
+.chatgpt-timeline-bar[data-nav-style="compact"] { background: transparent; backdrop-filter: none; }
+.chatgpt-timeline-bar[data-nav-style="ruler"] .timeline-dot::after,
+.chatgpt-timeline-bar[data-nav-style="compact"] .timeline-dot::after {
+    width: 10px; height: 2px; border-radius: 2px; box-shadow: none;
+}
+.chatgpt-timeline-bar[data-nav-style="ruler"] .timeline-dot:is(:hover,.active,.starred)::after,
+.chatgpt-timeline-bar[data-nav-style="compact"] .timeline-dot.active::after {
+    width: 19px; background: var(--timeline-dot-active-color);
+}
+.chatgpt-timeline-bar[data-nav-style="ruler"] .timeline-dot.starred::after { background: #b47821; }
+.chatgpt-timeline-bar[data-nav-style="compact"] {
+    top: 32vh; height: 36vh; max-height: 250px; cursor: pointer;
+}
+.chatgpt-timeline-bar[data-nav-style="compact"] .timeline-track { pointer-events: none; }
+.timeline-tooltip[data-nav-style="ruler"].visible {
+    display: block; padding-inline-end: 33px; pointer-events: auto; box-sizing: border-box;
+}
+.ct-tip-bookmark {
+    position: absolute; top: 4px; right: 4px; width: 25px; height: 25px; border-radius: 5px;
+    color: var(--timeline-tooltip-text); display: grid; place-items: center; background: transparent; cursor: pointer; border: 0;
+}
+.ct-tip-bookmark::after {
+    content: ''; width: 13px; height: 17px; background: currentColor;
+    clip-path: polygon(0 0,100% 0,100% 100%,50% 77%,0 100%,0 0,13% 11%,13% 82%,50% 61%,87% 82%,87% 11%,13% 11%);
+}
+.ct-tip-bookmark[aria-pressed="true"] { color: var(--timeline-dot-active-color); }
+.ct-tip-bookmark[aria-pressed="true"]::after { clip-path: polygon(0 0,100% 0,100% 100%,50% 77%,0 100%); }
+.ct-directory, .ct-directory-dock { position: fixed; z-index: 2147483646; font: 13px/1.45 system-ui,sans-serif; color: var(--timeline-tooltip-text); }
+.ct-directory[hidden], .ct-directory-dock[hidden] { display: none !important; }
+.ct-directory-dock { width: 32px; height: 36px; display:grid; place-items:center; }
+.ct-directory-toggle, .ct-return {
+    border: 1px solid var(--timeline-tooltip-border); background: var(--timeline-tooltip-bg);
+    border-radius: 7px; color: var(--timeline-dot-active-color); padding: 4px 7px; cursor: pointer;
+}
+.ct-directory-toggle { opacity: 0; font-size: 14px; }
+.ct-directory-dock:is(:hover,:focus-within,.near) .ct-directory-toggle { opacity: 1; }
+.ct-directory {
+    box-sizing: border-box; padding: 12px; border: 1px solid var(--timeline-tooltip-border); border-radius: 12px;
+    background: var(--timeline-tooltip-bg); box-shadow: var(--timeline-tooltip-shadow); max-height: calc(100vh - 16px);
+    display:flex; flex-direction:column; gap:8px; overflow:hidden;
+}
+.ct-directory header { display:flex; align-items:center; justify-content:space-between; }
+.ct-directory header strong { font-size: 14px; font-weight: 650; }
+.ct-directory header span,.ct-dir-rows small { opacity: .68; font-variant-numeric: tabular-nums; }
+.ct-directory input { font:inherit; color:inherit; background:transparent; padding:7px 9px; border:1px solid var(--timeline-tooltip-border); border-radius:6px; width:100%; box-sizing:border-box; }
+.ct-dir-rows { overflow:auto; overscroll-behavior:contain; max-height:min(310px,54vh); }
+.ct-dir-rows button { background:transparent; color:inherit; border:0; border-radius:6px; text-align:start; width:100%; display:flex; gap:8px; align-items:baseline; padding:7px 6px; cursor:pointer; font:inherit; }
+.ct-dir-rows button:is(:hover,:focus-visible,[aria-current]) { background: color-mix(in srgb,var(--timeline-dot-active-color) 13%,transparent); }
+.ct-dir-rows small { min-width:2ch; text-align:end; }
+.ct-dir-rows button span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; flex:1; }
+.ct-dir-rows b { color:#b47821; } .ct-dir-rows p { padding:6px; margin:0; }
+
 #ct-library-notice {
     position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
     padding: 9px 16px; border-radius: 8px; background: var(--timeline-tooltip-bg);
