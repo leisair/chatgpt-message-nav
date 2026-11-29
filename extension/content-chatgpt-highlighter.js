@@ -48,12 +48,35 @@
     init() {
       this.injectUI();
       this.loadRecords();
+      this.savedRecords = structuredClone(this.records);
+      this.libraryOwners = new Map();
+      this.stopLibrary = globalThis.ChatNavPage?.observe('highlight', this.conversationId, (items, removed) => {
+        const records = new Map(this.records.map(record => [record.id, record]));
+        const dirty = new Set();
+        for (const item of removed) {
+          if (records.has(item.id)) dirty.add(records.get(item.id).turnId);
+          records.delete(item.id);
+          this.libraryOwners.delete(item.id);
+        }
+        for (const item of items) {
+          this.libraryOwners.set(item.id, item.ownerTurnId);
+          const next = globalThis.ChatNavPage.highlighterRecord(item);
+          if (JSON.stringify(records.get(item.id)) !== JSON.stringify(next)) dirty.add(item.turnId);
+          records.set(item.id, next);
+        }
+        if (dirty.size) {
+          this.records = [...records.values()];
+          this.saveRecords(false);
+          this.renderAll(dirty);
+        }
+      });
       this.attachEvents();
       this.observePage();
       this.renderAll();
     }
 
     destroy() {
+      this.stopLibrary?.();
       try { this.observer?.disconnect(); } catch {}
       try { clearTimeout(this.renderTimer); } catch {}
       this.copyFeedbackTimers.forEach(timer => {
@@ -118,9 +141,11 @@
       } catch {}
     }
 
-    saveRecords() {
+    saveRecords(publish = true) {
       const key = this.storageKey();
       if (!key) return;
+      if (publish) globalThis.ChatNavPage?.publishHighlights(this.savedRecords || [], this.records, this);
+      this.savedRecords = structuredClone(this.records);
       try { localStorage.setItem(key, JSON.stringify(this.records)); } catch {}
     }
 
@@ -169,7 +194,7 @@
         panel.innerHTML = `
           <div class="ct-highlights-panel-head">
             <div>
-              <div class="ct-highlights-title">高亮标注</div>
+              <div class="ct-highlights-title">本对话高亮</div>
               <div class="ct-highlights-subtitle">点击标注可跳回原消息</div>
             </div>
             <div class="ct-highlights-panel-actions">
@@ -1105,6 +1130,11 @@
     jumpToHighlight(id) {
       const record = this.records.find(item => item.id === id);
       if (!record) return;
+      if (globalThis.ChatNavPage) {
+        const ownerTurnId = this.libraryOwners.get(record.id) || this.getTurnById(record.turnId)?.closest('[data-turn-key]')?.dataset.turnKey;
+        void globalThis.ChatNavPage.locate({ ...record, kind: 'highlight', ownerTurnId });
+        return;
+      }
       const mark = document.querySelector(`mark.ct-highlight-mark[data-highlight-id="${CSS.escape(id)}"]`);
       const turn = this.getTurnById(record.turnId);
       const target = mark || turn;

@@ -12,6 +12,7 @@
       "48": "icons/icon48.png"
     }
   },
+  "background": { "service_worker": "library-background.js" },
   "permissions": [
     "storage"
   ],
@@ -34,6 +35,8 @@
         "chatgpt-page-adapter.js",
         "chatgpt-diagnostics.js",
         "chatgpt-highlighter-utils.js",
+        "saved-library.js",
+        "library-page.js",
         "content-chatgpt.js",
         "content-chatgpt-highlighter.js"
       ],

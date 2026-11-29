@@ -105,6 +105,7 @@ class TimelineManager {
         this.diagnostics = new DiagnosticsApi.TimelineDiagnosticBuffer({ limit: 120 });
         this.navigationController = new NavigationControllerApi.NavigationSessionController({
             onTransition: ({ previousState, state, session }) => {
+                this.savedNavigation?.transition(state, session);
                 this.diagnostics.record('navigation-state', {
                     conversationId: session.conversationId,
                     requestId: session.requestId,
@@ -174,6 +175,17 @@ class TimelineManager {
         // Load persisted star markers for current conversation
         this.conversationId = this.extractConversationIdFromPath(location.pathname);
         this.loadStars();
+        this.stopLibrary = globalThis.ChatNavPage?.observe('star', this.conversationId, (items, removed) => {
+            for (const item of removed) this.starred.delete(item.id);
+            for (const item of items) this.starred.add(item.id);
+            this.saveStars();
+            for (const marker of this.markers) {
+                marker.starred = this.starred.has(marker.id);
+                marker.dotElement?.classList.toggle('starred', marker.starred);
+                marker.dotElement?.setAttribute('aria-pressed', String(marker.starred));
+            }
+            this.directory?.refresh();
+        });
         // After loading stars, sync current markers/dots to reflect star state immediately
         try {
             for (let i = 0; i < this.markers.length; i++) {
@@ -1881,6 +1893,35 @@ class TimelineManager {
         });
     }
 
+    locateTurn(targetId, signal) {
+        if (signal.aborted || !this.markerMap.has(targetId)) return Promise.resolve(false);
+        this.savedNavigation?.finish(false);
+        return new Promise(resolve => {
+            let requestId;
+            const finish = result => {
+                if (this.savedNavigation?.finish !== finish) return;
+                this.savedNavigation = null;
+                clearTimeout(timeout);
+                signal.removeEventListener('abort', abort);
+                resolve(result);
+            };
+            const abort = () => finish(false);
+            const timeout = setTimeout(abort, 30000);
+            this.savedNavigation = {
+                finish,
+                transition: (state, session) => {
+                    if (session.targetId !== targetId) return;
+                    if (!requestId && !['cancelled', 'failed', 'completed'].includes(state)) requestId = session.requestId;
+                    if (session.requestId !== requestId) return;
+                    if (state === 'completed') finish(true);
+                    if (state === 'cancelled' || state === 'failed') finish(false);
+                }
+            };
+            signal.addEventListener('abort', abort, { once: true });
+            this.queueOrRunTimelineJump(targetId, { forceTimelineJump: true });
+        });
+    }
+
     jumpToTurn(targetId) {
         const resolved = this.resolvePendingJumpTarget({ targetId });
         if (!resolved || !this.markerMap.has(resolved.targetId)) return false;
@@ -2845,6 +2886,8 @@ class TimelineManager {
     }
 
     destroy() {
+        this.stopLibrary?.();
+        this.savedNavigation?.finish(false);
         this.destroyed = true;
         this.debouncedRecalculateAndRender.cancel();
         if (this.conversationIndexTimer !== null) clearTimeout(this.conversationIndexTimer);
@@ -2988,6 +3031,7 @@ class TimelineManager {
         if (!id) return;
         if (this.starred.has(id)) this.starred.delete(id); else this.starred.add(id);
         this.saveStars();
+        globalThis.ChatNavPage?.publishStar(this, id);
         const m = this.markerMap.get(id);
         if (m) {
             m.starred = this.starred.has(id);
@@ -3063,6 +3107,9 @@ function clearTimelineApi() {
 function exposeTimelineApi(instance) {
     try {
         globalThis.ChatGPTTimelineAPI = {
+            hasTurn: id => instance.markerMap.has(id),
+            locateTurn: (id, signal) => instance.locateTurn(id, signal),
+            finishDetail: () => { instance.cancelScrollCorrection(); instance.unlockScrollAnchoring(); instance.releaseActiveNavigationLock(); },
             jumpToTurn: turnId => {
                 try { return !!instance?.jumpToTurn?.(turnId); } catch { return false; }
             },
