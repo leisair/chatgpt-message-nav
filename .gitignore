@@ -8,5 +8,7 @@ test-results/
 *.crx
 *.pem
 /dist/
+# Only the selected demo and screenshots in docs/media are public.
+/product-film/
 /.worktrees/
 *.zip

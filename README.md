@@ -1,77 +1,82 @@
-# Message Navigator for ChatGPT · ChatGPT 对话导航
+# Message Navigator for ChatGPT
 
-**English** | [**简体中文**](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md) · [Install](#install) · [54-second demo](https://raw.githubusercontent.com/leisair/chatgpt-message-nav/refs/heads/maintain/main/docs/media/message-navigator.mp4)
 
-为 ChatGPT 网页长对话提供消息导航、预览、星标和高亮标注。[阅读完整中文说明与安装步骤 →](README.zh-CN.md)
+Search the questions in a long ChatGPT conversation, jump to a highlighted sentence, and return to the paragraph you were reading. Works in Chrome and Edge on the ChatGPT website.
 
-A browser extension for navigating messages in **ChatGPT web conversations**.
-Find earlier questions, follow your reading position, and annotate important passages in long conversations.
-Only ChatGPT is supported. The companion project is [grok-message-nav](https://github.com/leisair/grok-message-nav).
+[ChatGPT 对话导航 · 搜索问题、跨对话收藏、独立调整正文和输入框宽度。查看中文安装说明 →](README.zh-CN.md#安装)
 
-## Features
+[![Message Navigator for ChatGPT — Find your place in a long chat. Open the product film.](docs/media/film-poster.png)](https://raw.githubusercontent.com/leisair/chatgpt-message-nav/refs/heads/maintain/main/docs/media/message-navigator.mp4)
 
-- **Message navigation:** jump to a question from the navigation bar beside the conversation.
-- **Previews and position tracking:** preview a question on hover and follow your current reading position.
-- **Stars:** mark important questions so they are easier to find again.
-- **Text highlights:** highlight text in ChatGPT replies, change its color, copy or erase it, and review the highlight list.
-- **Reading controls:** light/dark themes, cancellable jumps, and a popup to control the extension and highlighting.
+[**▶ Open the film**](https://raw.githubusercontent.com/leisair/chatgpt-message-nav/refs/heads/maintain/main/docs/media/message-navigator.mp4) · MP4 · 54 seconds · 1080p
 
-## Install locally
+Follow a photography location scout from a question about lenses to a saved note about the light under an arcade. The demo uses English labels. The extension interface is in Simplified Chinese.
 
-1. Download or clone this repository, or extract a ZIP produced by `npm run package`.
-   For GitHub's source ZIP, use **Code → Download ZIP**, then extract it first.
-2. Open `chrome://extensions/` (Chrome) or `edge://extensions/` (Edge).
-3. Enable Developer mode, choose **Load unpacked**, and select the repository's
-   `extension/` directory, or the extracted package directory containing `manifest.json`.
-4. Disable the old multi-platform extension on ChatGPT to avoid duplicate navigation bars.
+## What's new in 3.3.11
 
-This independently maintained version has not been submitted to an extension store.
-The upstream store listing does not install this version.
+| Navigate a conversation | Find saved passages | Adjust the reading layout |
+| :---: | :---: | :---: |
+| ![Settings with three navigation styles and reading controls](docs/media/navigation.png) | ![Saved questions and excerpts from two example chats](docs/media/library.png) | ![Layout with conversation width at 88% and composer width at 60%](docs/media/layout.png) |
+| Choose nodes, ruler ticks or a compact index. | Search stars and highlights across chats. | Set different widths for replies and the message box. |
 
-## Usage
+**Try a wider reading area.** In **Settings → Layout** (设置 → 版面), try 88% for the conversation and 60% for the composer. Wide tables scroll inside the reply. Font size, line height and paragraph spacing have separate controls.
 
-1. Open a ChatGPT conversation. Click a node on the navigation bar to jump to its question; hover over it to preview the text.
-2. Long-press a node to add or remove a star.
-3. Select text in a ChatGPT reply and choose a highlight color from the selection toolbar. Click an existing highlight to edit, copy or erase it.
-4. The in-chat highlight list shows excerpts from the current conversation. Open the Saved Library from the extension popup to search recent and future saves from any conversation, revisit or remove an item, export Markdown, or back up and restore via JSON.
-5. Choose nodes, ruler ticks or a compact index. The middle button on nodes and ticks opens a searchable conversation directory. Hover or focus the compact index to open the same directory. The ruler preview also provides a bookmark button.
-6. Reading settings let you pin the directory, drag or reset the rail, choose smooth or instant jumps, and enable returning to the paragraph you were reading before your last jump.
+## Install
 
-## Existing data and settings
+1. [Download the source ZIP](https://github.com/leisair/chatgpt-message-nav/archive/refs/heads/maintain/main.zip) and extract it.
+2. Open `chrome://extensions/` or `edge://extensions/` and enable **Developer mode**.
+3. Click **Load unpacked** and choose the **`extension/`** folder inside the extracted repository. It contains `manifest.json`. If you already have the standalone extension ZIP, choose its extracted folder instead.
+4. Refresh your ChatGPT tabs and open a conversation. Disable any earlier multi-platform version on ChatGPT to avoid duplicate navigation bars.
 
-Existing ChatGPT stars and highlights retain their original website-local storage keys and formats. Newly collected or edited items appear in the extension-local library. Duplicate backup entries are skipped on import.
-Use the same browser profile and website origin; do not clear website data.
-A different extension ID has separate extension settings: reapply your enable/disable
-preferences in the popup. No automatic settings migration is included.
+**Updating an unpacked copy?** Replace the files in the same extension folder, click **Reload** on the extensions page, then refresh ChatGPT. This independently maintained edition is available from this repository. The upstream store listing installs a different edition.
 
-## Development
+## Find a question and get back to reading
 
-Node.js 22+, PowerShell 7 (`pwsh`), and Playwright Chromium are required.
+- Hover over a marker to preview the question. Click to jump, or long-press a node to star it. The ruler preview also has a star button.
+- Open the directory from the middle of the rail. With the compact index, hover or focus it. Search for a few words, use ↑ and ↓ to select a question, then press Enter.
+- In **Reading settings** (阅读设置), enable **跳转前位置** to return to the paragraph you left. You can also move the rail, reset its position, or choose smooth or instant jumps.
+
+## Save a passage
+
+Select text in a reply and choose a color. Click a highlight to change its color, copy it or remove it.
+
+| Where to look | What you can find |
+| --- | --- |
+| **Directory → Highlights** (高亮) | Search excerpts in this conversation and jump to the original sentence. |
+| **Extension popup → Saved Library** (收藏库) | Search saved text or conversation titles across chats. Reopen the source, remove an item, export Markdown or back up and restore JSON. |
+
+## Adjust the layout
+
+Layout is off by default. Both widths range from 30% to 100% and start at 70%. An existing single width carries over to both controls. Drag to preview in the active tab, then release to apply the change to other ChatGPT tabs in the same browser profile. You can also type a number and press Enter.
+
+Use ↺ to reset one value or **重置全部** to reset all five. Collapse the section to keep the layout. Turning Layout off clears its custom values. The main switch pauses the extension and keeps your preferences.
+
+## Data and backups
+
+The extension reads the conversation to build the directory and may request earlier messages from ChatGPT when you jump. Per-chat stars and highlights use the site's local storage. Settings and the searchable library use extension-local storage. Older annotations remain in their original chats. New and edited items enter the library.
+
+Keep the same browser profile, website domain and extension ID. A different extension ID has separate settings and library data. Back up the library before switching installations or clearing data. JSON backups include saved text and source links. Import skips duplicates.
+
+<details>
+<summary><strong>Development and packaging</strong></summary>
+
+Use Node.js 22+, PowerShell 7 (`pwsh`) and Playwright Chromium.
 
 ```sh
 npm ci
 npx playwright install chromium
 npm test
 npm run package
-# Optional signed CRX; keep the PEM private and reuse it for future updates:
+# Optional signed CRX. Keep the key private and reuse it for updates.
 npm run package -- --key /absolute/path/to/private-key.pem
 ```
 
-The package command produces a ZIP and a SHA-256/file-manifest report in `dist/`;
-with `--key` it also produces and verifies a CRX3 signature and extension ID.
-Tests use isolated headless fixtures, without accessing a signed-in browser.
-Ordinary pushes run CI; release publishing requires a separate explicit action.
+Tests use isolated headless fixtures. Packaging writes a ZIP and a SHA-256 file manifest to `dist/`. With `--key`, it also creates a signed CRX3 and verifies the signature and extension ID. Ordinary pushes run CI. Releases are separate.
 
-## Origin and maintenance
+</details>
 
-Based on [Reborn14/chatgpt-conversation-timeline](https://github.com/Reborn14/chatgpt-conversation-timeline).
-See [split and migration notes](docs/maintenance/project-split.md) for source provenance,
-the preserved data formats and cross-project synchronization policy.
-Maintained independently; not affiliated with OpenAI.
-Licensed under [MIT](LICENSE); original copyright is retained.
+## Feedback and credits
 
-## Feedback
+[Report an issue](https://github.com/leisair/chatgpt-message-nav/issues) with the browser and extension versions, reproduction steps and whether the chat is long or branched. Remove private text from screenshots and logs.
 
-Report problems or suggestions in [Issues](https://github.com/leisair/chatgpt-message-nav/issues).
-For navigation problems, include your browser version, extension version, steps to reproduce,
-and whether the conversation is long or uses a branch. Remove private conversation content from screenshots and logs before sharing.
+Maintained by [leisair](https://github.com/leisair) for ChatGPT only. For Grok, see [grok-message-nav](https://github.com/leisair/grok-message-nav). Based on [Reborn14/chatgpt-conversation-timeline](https://github.com/Reborn14/chatgpt-conversation-timeline) under the [MIT License](LICENSE). [Project history](docs/maintenance/project-split.md) · [Demo credits](docs/media/README.md). Independent of OpenAI.
