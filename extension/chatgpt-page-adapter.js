@@ -106,22 +106,11 @@
       }
       if (!turns.length) return null;
       let complete = detail.complete === true;
-      if (this.snapshot?.complete && !complete) {
-        const previousOrder = new Map(this.snapshot.turns.map((turn, index) => [turn.id, index]));
-        let lastIndex = -1;
-        const isLoadedWindow = turns.every(turn => {
-          const index = previousOrder.get(turn.id);
-          if (index === undefined || index <= lastIndex) return false;
-          lastIndex = index;
-          return true;
-        });
-        if (isLoadedWindow) {
-          // A partial native history window is not a new branch snapshot.
-          // Retain the complete directory while its DOM window moves.
-          const summaries = new Map(turns.filter(turn => turn.summary).map(turn => [turn.id, turn.summary]));
-          turns = this.snapshot.turns.map(turn => ({ ...turn,
-            summary: summaries.get(turn.id) || turn.summary }));
-          complete = true;
+      if (this.snapshot && !complete) {
+        const merged = this.conversationUtils?.mergeTurnWindow?.(this.snapshot.turns, turns);
+        if (merged) {
+          complete = this.snapshot.complete && merged.length === this.snapshot.turns.length;
+          turns = merged.map((turn, order) => ({ ...turn, order }));
         }
       }
       const unchanged = this.snapshot?.turns?.length === turns.length
@@ -265,15 +254,12 @@
     getMountedTurn(root, targetId) {
       const id = cleanId(targetId);
       if (!id) return null;
-      if (root?.querySelectorAll) {
-        return this.getAllMountedTurns(root).find(turn =>
-          cleanId(turn?.getAttribute?.('data-turn-key')) === id
-        ) || null;
-      }
       if (!root?.querySelector) return null;
       const escape = globalThis.CSS?.escape || (value => String(value).replace(/["\\]/g, '\\$&'));
-      const turn = root.querySelector(`[data-turn-key="${escape(id)}"]`);
-      return turn && !this.isRetiredTurn(turn) ? turn : null;
+      const selector = `[data-turn-key="${escape(id)}"]`;
+      const turn = root.querySelector(selector);
+      if (!turn || !this.isRetiredTurn(turn)) return turn;
+      return Array.from(root.querySelectorAll?.(selector) || []).find(row => !this.isRetiredTurn(row)) || null;
     }
 
     listen(type, handler) {

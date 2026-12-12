@@ -409,6 +409,31 @@ test('route generation ignores late paged and full responses across A-to-B-to-A'
   assert.equal(JSON.stringify(harness.state.cachedIndexes.get('A').turns.map(turn => turn.id)), JSON.stringify(['u-current', 'u-current-2']));
 });
 
+test('a destination fetch begun before pushState indexes the newly opened conversation', async () => {
+  const pending = deferred();
+  const harness = makeHarness('A', { pageHandler: () => pending.promise });
+  const response = harness.requestPaged('B');
+  harness.pushState('/c/B');
+  pending.resolve(makeResponse(completePayload('B', 'node-B', ['1','2','3','4','5'])));
+  await response;
+  await waitFor(() => harness.state.cachedIndexes.get('B')?.turns.length === 5, 'destination index');
+});
+
+test('prefetched metadata is published only on an immediate visit to its destination', async () => {
+  const harness = makeHarness('A', {pageHandler: ({conversationId}) =>
+    Promise.resolve(makeResponse(completePayload(conversationId, 'node', ['1','2','3','4','5'])))});
+  await harness.requestPaged('B');
+  await flush();
+  assert.equal(harness.state.cachedIndexes.size, 0);
+  harness.pushState('/c/C');
+  harness.pushState('/c/B');
+  assert.equal(harness.state.cachedIndexes.size, 0);
+  await harness.requestPaged('C');
+  await flush();
+  harness.pushState('/c/C');
+  assert.equal(harness.state.cachedIndexes.get('C').turns.length, 5);
+});
+
 test('older page clones cannot overwrite a newer branch response on the same route', async () => {
   const oldClone = deferred();
   const newClone = deferred();

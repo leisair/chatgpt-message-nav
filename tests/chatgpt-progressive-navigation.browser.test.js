@@ -54,18 +54,12 @@ async function main() {
         const requestId = await page.evaluate(() => timelineManagerInstance.navigationController.getCurrent()?.requestId);
         if (clickMarker) {
           const status = page.locator('.timeline-navigation-status');
-          assert.match(await status.innerText(), /正在定位消息/);
+          assert.equal(await status.isVisible(), false);
           assert.equal(await preview.innerText(), `Question ${id.slice(1)}`);
-          if (id === 'u42') {
-            const statusBox = await status.boundingBox();
-            const previewBox = await preview.boundingBox();
-            assert.ok(statusBox && previewBox && statusBox.y + statusBox.height <= previewBox.y,
-              `the locating status must sit above the bottom marker preview: ${JSON.stringify({ statusBox, previewBox })}`);
-          }
           if (leaveDuringReveal) {
             await page.mouse.move(640, 300);
             await preview.waitFor({ state: 'hidden', timeout: 1500 });
-            assert.equal(await status.isVisible(), true, 'the locating status remains visible after leaving the marker');
+            assert.equal(await status.isVisible(), false, 'loading history stays quiet after leaving the marker');
           }
         }
         try {
@@ -89,6 +83,7 @@ async function main() {
             statusHidden: manager.ui.navigationStatus?.hidden ?? true };
         }, { id, requestId });
         assert.ok(result.events.some(event => event.state === 'completed'), JSON.stringify(result));
+        result.duration = result.events.find(event => event.state === 'completed').at - result.events[0].at;
         assert.ok(result.events.some(event => event.strategy === 'progressive-scroll'),
           'a page without discoverable private React APIs must still navigate');
         assert.equal(result.active, id);
@@ -103,6 +98,7 @@ async function main() {
       }
       const first = await jumpOnce('u1', { clickMarker: true });
       assert.ok(first.loads >= 5, 'one click must load multiple older history pages');
+      assert.ok(first.duration < 2500, `six older history pages took ${first.duration} ms`);
       // The site may retain its latest row while showing older content, then
       // recycle that row on the first downward scroll. This begins as mounted
       // navigation and must recover without a second user click.
@@ -146,19 +142,22 @@ async function main() {
             document.dispatchEvent(new CustomEvent('timeline-scroll-turn-result', {detail:reply}));
             setTimeout(() => document.dispatchEvent(new CustomEvent('timeline-scroll-turn-result', {
               detail:{...reply,handled:false,reason:'late-native-failure'}
-            })), 2500);
+            })), 450);
           };
           document.addEventListener('timeline-request-scroll-turn', stalledBridge, true);
         });
-        const timedOut = await jumpOnce('u1');
-        assert.ok(timedOut.events.some(event => event.event === 'progressive-reveal-start'
-          && event.reason === 'reveal-timeout'));
-        assert.ok(!timedOut.events.some(event => event.state === 'failed'));
+        const pending = await jumpOnce('u1');
+        const localStart = pending.events.find(event => event.event === 'progressive-reveal-start');
+        assert.equal(localStart?.reason, 'key-pending');
+        assert.ok(localStart.at - pending.events[0].at < 600, 'start moving while native hydration is pending');
+        assert.ok(pending.duration < 2600, `pending key and six pages took ${pending.duration} ms`);
+        assert.ok(!pending.events.some(event => event.state === 'failed'));
         await page.evaluate(() => document.removeEventListener('timeline-request-scroll-turn', stalledBridge, true));
       }
       await page.evaluate(() => fixture.resetToTop());
       await page.waitForTimeout(400);
-      await jumpOnce('u42', { clickMarker: true, leaveDuringReveal: true });
+      const last = await jumpOnce('u42', { clickMarker: true, leaveDuringReveal: true });
+      assert.ok(last.duration < 2500, `six newer history pages took ${last.duration} ms`);
 
       // Last click wins even while history pages are still loading.
       await page.evaluate(() => { fixture.resetToBottom(); ChatGPTTimelineAPI.jumpToTurn('u1'); });

@@ -204,6 +204,15 @@ run('index completeness upgrades even when message metadata is unchanged', () =>
   assert.equal(upgraded.snapshot.complete, true);
 });
 
+run('overlapping partial windows retain five turns as the mounted window shrinks to two', () => {
+  const { adapter } = createAdapter();
+  const accept = ids => adapter.acceptConversationIndex({conversationId:'abc-123', complete:false,
+    turns:ids.map(id => ({id}))}).snapshot.turns.map(turn => turn.id);
+  accept(['3','4','5']);
+  assert.deepEqual(accept(['1','2','3']), ['1','2','3','4','5']);
+  assert.deepEqual(accept(['4','5']), ['1','2','3','4','5']);
+});
+
 run('snapshots and bridge results from another conversation are ignored', () => {
   const { adapter, target } = createAdapter();
   let snapshots = 0;

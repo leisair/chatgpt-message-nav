@@ -25,7 +25,12 @@ async function main() {
     const stored = () => worker.evaluate(async () => (await chrome.storage.local.get('chatgptSavedLibraryV1')).chatgptSavedLibraryV1?.items || []);
     const popup = await context.newPage();
     await popup.goto('chrome-extension://' + extension + '/popup.html');
+    const width = await popup.locator('html').evaluate(el => el.offsetWidth);
+    const pages = context.pages().length;
     await popup.locator('#library-open').click();
+    assert.equal(await popup.locator('#library-open').getAttribute('aria-pressed'), 'true');
+    assert.equal(await popup.locator('html').evaluate(el => el.offsetWidth), width);
+    assert.equal(context.pages().length, pages);
     const page = await context.newPage();
     await page.goto('https://chatgpt.com/c/first');
     const dot = page.locator('.timeline-dot[data-target-turn-id="u4"]');
@@ -38,7 +43,7 @@ async function main() {
     const second = await context.newPage();
     await second.goto('https://chatgpt.com/c/second');
     const answer = second.locator('[data-turn-key="u4"] [data-markdown-text-style]').last();
-    await second.locator('.ct-highlights-toggle').waitFor({ state: 'attached' });
+    await second.locator('.ct-highlight-toolbar').waitFor({ state: 'attached' });
     await answer.scrollIntoViewIfNeeded();
     await answer.evaluate(node => {
       const range = document.createRange();
@@ -56,6 +61,28 @@ async function main() {
     assert.deepEqual(items.map(x => x.kind).sort(), ['highlight','star']);
     assert.equal(items.find(x => x.kind === 'highlight').ownerTurnId, 'u4');
     await second.bringToFront();
+    assert.equal(await second.locator('.ct-highlights-toggle').count(), 0);
+    await second.locator('.ct-directory-toggle').click();
+    const directory = second.locator('.ct-directory');
+    await worker.evaluate(() => chrome.storage.local.set({highlighterActive:false}));
+    await directory.locator('.ct-dir-title').waitFor();
+    assert.equal(await directory.locator('[data-view]:visible').count(), 0);
+    await worker.evaluate(() => chrome.storage.local.set({highlighterActive:true}));
+    await directory.locator('[data-view="highlights"]').click();
+    const copyAll = directory.locator('header .ct-highlights-copy');
+    assert.equal(await copyAll.locator('svg').isVisible(), true);
+    assert.equal(await copyAll.locator('span').isVisible(), false);
+    await copyAll.click();
+    await directory.locator('header .ct-highlights-copy.copied').waitFor();
+    const search = directory.getByRole('searchbox');
+    await search.fill('no such excerpt');
+    await directory.getByText('没有匹配的高亮').waitFor();
+    await search.fill('Answer text');
+    const excerpt = directory.locator('.ct-highlight-card-jump:visible');
+    assert.match(await excerpt.getAttribute('data-ordinal'), /第 \d+ 轮/);
+    await excerpt.click();
+    await directory.waitFor({state:'hidden'});
+    await second.locator('mark.ct-highlight-flash').waitFor();
     await second.locator('mark.ct-highlight-mark').first().click();
     await second.locator('.ct-highlight-color-green').click();
     await popup.waitForFunction(async () =>

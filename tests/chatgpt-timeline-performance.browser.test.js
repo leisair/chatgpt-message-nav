@@ -29,6 +29,10 @@ async function main() {
 
     const frame = await page.evaluate(async () => {
       const manager = timelineManagerInstance;
+      // Let Chromium deliver its initial resize notifications before counting
+      // the stable-layout frames, including after the first compositor scroll.
+      manager.scrollContainer.scrollTop -= 1;
+      for (let i = 0; i < 4; i++) await new Promise(resolve => requestAnimationFrame(resolve));
       const reads = [];
       const measure = manager.getElementScrollAnchorTop;
       const refresh = manager.refreshMarkerScrollPositions;
@@ -44,14 +48,28 @@ async function main() {
       manager.suppressActiveUntil = 0;
       if (manager.scrollRafId !== null) cancelAnimationFrame(manager.scrollRafId);
       manager.scrollRafId = null;
+      manager.positionsDirty = true;
       manager.scheduleScrollSync();
       await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      for (let i = 0; i < 6; i++) {
+        manager.scrollContainer.scrollTop -= 10;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+      }
       manager.getElementScrollAnchorTop = measure;
       manager.refreshMarkerScrollPositions = refresh;
       return { reads, count, mounted: manager.markers.filter(marker => marker.element?.isConnected).length };
     });
-    assert.deepEqual(frame.reads, [frame.mounted], 'one frame shares one measurement with track and active state');
+    assert.deepEqual(frame.reads, [frame.mounted], 'ordinary scrolling reuses the last layout measurement');
     assert.equal(frame.count, 2, 'two mounted anchors are measured twice in total, instead of eight times');
+    const anchor = await page.evaluate(() => {
+      const manager = timelineManagerInstance;
+      const marker = manager.markers.find(item => item.element?.isConnected);
+      const before = manager.markerScrollPositions[marker.index];
+      marker.element.style.transform = 'translateY(35px)';
+      return { index:marker.index, before };
+    });
+    await page.waitForFunction(({index,before}) =>
+      Math.abs(timelineManagerInstance.markerScrollPositions[index] - before - 35) < 1, anchor);
 
     await page.evaluate(() => {
       const manager = timelineManagerInstance;

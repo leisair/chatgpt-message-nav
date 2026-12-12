@@ -60,6 +60,7 @@
         requestId: cleanId(input.requestId) || `virtual-jump-${startedAt}-${sequence}`,
         targetId,
         targetIndex,
+        instant: input.instant === true,
         previousActiveId: cleanId(input.previousActiveId) || null,
         originScrollTop: Number(input.originScrollTop) || 0,
         strategy: cleanId(input.strategy) || 'fiber',
@@ -167,6 +168,8 @@
       let settledFrames = 0;
       let settleStartedAt = null;
       let lastSettleTarget = null;
+      let correctionStartedAt;
+      let correctionFrom;
       const requiredSettleFrames = Math.max(0, Number(options.settleFrames) || 0);
       const frame = currentTime => {
         if (!this.isCurrent(session) || session.state !== 'animating') return;
@@ -219,13 +222,17 @@
           // Do not chase a one-frame layout estimate with an immediate snap.
           // A persistent late layout change is approached from the current
           // viewport while this same request still owns completion/cancellation.
+          if (targetChanged || correctionStartedAt === undefined) {
+            correctionStartedAt = now;
+            correctionFrom = currentPosition;
+          }
           if (targetChanged) {
             scheduleFrame();
             return;
           }
-          const delta = target - currentPosition;
-          settlingPosition = Math.abs(delta) <= 2 ? target
-            : currentPosition + Math.sign(delta) * Math.max(1, Math.abs(delta) * 0.25);
+          const correction = Math.min(1, (now - correctionStartedAt) / 80);
+          settlingPosition = duration === 0 || Math.abs(target - currentPosition) <= 2 ? target
+            : correctionFrom + (target - correctionFrom) * easeProgress(correction);
         }
         const eased = ease(progress);
         const currentPosition = Number(readStart());

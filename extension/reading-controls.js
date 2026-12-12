@@ -14,6 +14,8 @@
       this.button = document.createElement('button');
       this.button.className = 'ct-return ct-highlighter-ui';
       this.button.type = 'button';
+      this.button.innerHTML = '<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m9 4-5 5 5 5M4 9h10a6 6 0 0 1 0 12h-2"/></svg>';
+      this.button.setAttribute('aria-label', '返回跳转前位置');
       this.button.hidden = true;
       document.body.append(this.button);
       on(this.button, 'click', () => this.goBack());
@@ -76,9 +78,10 @@
       this.nav.directory?.position();
       if (this.button.hidden) return;
       const rect = this.bar.getBoundingClientRect();
+      this.button.classList.toggle('ct-return-on-right', rect.left > innerWidth / 2);
       const left = rect.left > innerWidth / 2 ? rect.left - this.button.offsetWidth - 8 : rect.right + 8;
       this.button.style.left = clamp(left, 4, innerWidth - this.button.offsetWidth - 4) + 'px';
-      this.button.style.top = clamp(rect.bottom - 26, 4, innerHeight - 28) + 'px';
+      this.button.style.top = clamp(rect.bottom - this.button.offsetHeight, 4, innerHeight - this.button.offsetHeight - 4) + 'px';
     }
     clearOrigin() {
       this.origin = null; this.pending = null; this.button.hidden = true;
@@ -115,8 +118,6 @@
       if (state === 'failed' || state === 'cancelled') { this.pending = null; return; }
       if (state !== 'completed') return;
       this.origin = pending; this.pending = null;
-      const ordinal = this.nav.markers.findIndex(marker => marker.id === pending.id) + 1;
-      this.button.textContent = ordinal ? '↶ 返回第 ' + ordinal + ' 轮' : '↶ 返回阅读位置';
       this.button.hidden = false;
       this.place();
     }

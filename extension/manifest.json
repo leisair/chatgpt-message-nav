@@ -38,13 +38,16 @@
         "saved-library.js",
         "library-page.js",
         "navigation-preferences.js",
+        "layout-preferences.js",
+        "reading-layout.js",
         "navigation-directory.js",
         "reading-controls.js",
         "content-chatgpt.js",
         "content-chatgpt-highlighter.js"
       ],
       "css": [
-        "styles-chatgpt.css"
+        "styles-chatgpt.css",
+        "reading-layout.css"
       ]
     },
     {

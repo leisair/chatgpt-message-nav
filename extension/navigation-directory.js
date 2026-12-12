@@ -16,13 +16,29 @@
       this.panel.hidden = true;
       this.panel.id = 'ct-conversation-directory';
       this.panel.setAttribute('aria-label', '当前对话目录');
-      this.panel.innerHTML = '<header><strong>对话目录</strong><span class="ct-dir-count"></span></header><input type="search" placeholder="搜索当前对话的问题" aria-label="搜索当前对话的问题"><div class="ct-dir-rows"></div>';
+      this.panel.innerHTML = '<header><strong class="ct-dir-title">对话</strong><div class="ct-dir-views"><button type="button" data-view="questions" aria-pressed="true">对话</button><button type="button" data-view="highlights" aria-pressed="false">高亮</button></div><span class="ct-dir-count"></span><div class="ct-dir-tools"></div></header><input type="search" placeholder="搜索当前对话的问题" aria-label="搜索当前对话的问题"><div class="ct-dir-rows"></div>';
       this.input = this.panel.querySelector('input');
       this.rows = this.panel.querySelector('.ct-dir-rows');
       this.count = this.panel.querySelector('.ct-dir-count');
       this.trigger.setAttribute('aria-controls', this.panel.id);
       document.body.append(this.dock, this.panel);
       const on = (node, type, listener, options = {}) => node.addEventListener(type, listener, { ...options, signal: this.life.signal });
+      this.view = 'questions';
+      this.views = this.panel.querySelector('.ct-dir-views');
+      this.title = this.panel.querySelector('.ct-dir-title');
+      this.tools = this.panel.querySelector('.ct-dir-tools');
+      this.emptyHighlights = document.createElement('p');
+      this.emptyHighlights.textContent = '没有匹配的高亮';
+      this.emptyHighlights.hidden = true;
+      this.panel.append(this.emptyHighlights);
+      on(this.views, 'click', event => {
+        const view = event.target.closest('[data-view]')?.dataset.view;
+        if (view && view !== this.view) {
+          this.setView(view);
+          this.input.focus({ preventScroll:true });
+        }
+      });
+      on(document, 'chatnav-highlights-changed', () => this.refresh());
       on(this.trigger, 'click', () => this.setOpen(!this.open, true));
       on(this.bar, 'pointerenter', () => { if (this.style === 'compact') this.setOpen(true); });
       on(this.bar, 'focusin', () => { if (this.style === 'compact') this.setOpen(true); });
@@ -49,7 +65,7 @@
         if (row) this.select(row.dataset.id);
       });
       on(document, 'pointerdown', event => {
-        if (this.open && !this.pinned && ![this.bar, this.dock, this.panel].some(n => n.contains(event.target))) this.setOpen(false);
+        if (this.open && ![this.bar, this.dock, this.panel].some(n => n.contains(event.target))) this.setOpen(false);
       }, { capture: true });
       on(window, 'resize', () => this.position());
       on(nav.ui.tooltip, 'pointerenter', () => clearTimeout(nav.tooltipHideTimer));
@@ -59,7 +75,7 @@
     }
     closeLater() {
       clearTimeout(this.closeTimer);
-      if (this.style !== 'compact' || this.pinned) return;
+      if (this.style !== 'compact') return;
       this.closeTimer = setTimeout(() => {
         if (![this.panel, this.bar].some(node => node.matches(':hover, :focus-within'))) this.setOpen(false);
       }, 220);
@@ -73,9 +89,13 @@
       if (this.style === 'compact') {
         this.bar.setAttribute('role','button');
         this.bar.setAttribute('aria-label','展开对话目录');
+        this.bar.setAttribute('aria-controls', this.panel.id);
+        this.bar.setAttribute('aria-expanded', String(this.open));
       } else {
         this.bar.removeAttribute('role');
         this.bar.removeAttribute('aria-label');
+        this.bar.removeAttribute('aria-controls');
+        this.bar.removeAttribute('aria-expanded');
       }
       this.dock.hidden = this.style === 'compact';
       this.nav.hideTooltip(true);
@@ -86,6 +106,7 @@
       const rect = this.bar.getBoundingClientRect();
       const width = Math.min(318, Math.max(120, innerWidth - 16));
       const leftSide = rect.left + rect.width / 2 > innerWidth / 2;
+      this.bar.dataset.edge = leftSide ? 'right' : 'left';
       const mid = rect.top + rect.height / 2;
       // Leave the rail's existing scroll thumb reachable at mid-height.
       this.dock.style.left = Math.min(innerWidth - 32, Math.max(0, leftSide ? rect.left - 52 : rect.right + 20)) + 'px';
@@ -106,11 +127,62 @@
       if (this.style === 'compact') this.bar.setAttribute('aria-expanded', String(open));
       if (open && changed) { this.refresh(); this.position(); }
       if (focus && open) this.input.focus({ preventScroll: true });
+      if (!open && this.view !== 'questions') this.setView('questions');
       if (!open) { this.input.value = ''; this.cursor = -1; }
+    }
+    setView(view) {
+      if (this.highlighter) {
+        this.highlighter.ui.panel?.remove();
+        this.highlighter.directory = null;
+        this.highlighter = null;
+      }
+      this.tools.replaceChildren();
+      this.view = view;
+      this.rows.hidden = view === 'highlights';
+      this.emptyHighlights.hidden = true;
+      this.input.value = '';
+      this.cursor = -1;
+      this.input.placeholder = view === 'highlights' ? '搜索当前对话的高亮' : '搜索当前对话的问题';
+      this.input.setAttribute('aria-label', this.input.placeholder);
+      for (const button of this.views.children) button.setAttribute('aria-pressed', String(button.dataset.view === view));
+      this.refresh();
+    }
+    refreshHighlights(highlighter, query) {
+      this.highlighter = highlighter;
+      highlighter.directory = this;
+      const panel = highlighter.ui.panel;
+      if (highlighter.ui.copy.parentNode !== this.tools) this.tools.append(highlighter.ui.copy);
+      if (panel.parentNode !== this.panel) this.panel.append(panel);
+      const records = new Map(highlighter.records.map(record => [record.id, record]));
+      let count = 0;
+      for (const card of highlighter.ui.list.querySelectorAll('[data-highlight-id]')) {
+        const record = records.get(card.dataset.highlightId);
+        card.hidden = !record || !record.exact.toLocaleLowerCase().includes(query);
+        if (card.hidden) continue;
+        count++;
+        const owner = highlighter.libraryOwners.get(record.id)
+          || highlighter.getTurnById(record.turnId)?.closest('[data-turn-key]')?.dataset.turnKey || record.turnId;
+        const index = this.nav.markerMap.get(owner)?.index;
+        const jump = card.querySelector('.ct-highlight-card-jump');
+        jump.setAttribute('aria-label', '跳到标注：' + record.exact);
+        const ordinal = Number.isInteger(index) ? '第 ' + (index + 1) + ' 轮' : '';
+        if (jump.dataset.ordinal !== ordinal) jump.dataset.ordinal = ordinal;
+      }
+      this.count.textContent = count + ' 条';
+      this.emptyHighlights.hidden = count > 0 || records.size === 0;
+      this.position();
     }
     refresh() {
       if (!this.open) return;
       const query = this.input.value.trim().toLocaleLowerCase();
+      const highlighter = globalThis.ChatNavCurrentHighlighter?.();
+      const available = highlighter && highlighter.conversationId === this.nav.conversationId;
+      this.views.hidden = !available;
+      this.title.hidden = !!available;
+      if (this.view === 'highlights') {
+        if (!available) return this.setView('questions');
+        return this.refreshHighlights(highlighter, query);
+      }
       const fragment = document.createDocumentFragment();
       const oldFocus = this.rows.contains(document.activeElement) ? document.activeElement.dataset.id : '';
       let count = 0;
@@ -148,12 +220,14 @@
       if (id) this.rows.querySelector('[data-id="' + CSS.escape(id) + '"]')?.setAttribute('aria-current', 'location');
     }
     select(id) {
-      if (!this.pinned) this.setOpen(false);
+      this.setOpen(false);
       this.nav.queueOrRunTimelineJump(id, { forceTimelineJump: true });
     }
     keydown(event) {
       event.stopPropagation();
-      const items = [...this.rows.querySelectorAll('button')];
+      const items = this.view === 'highlights'
+        ? [...this.panel.querySelectorAll('.ct-highlight-card:not([hidden]) .ct-highlight-card-jump')]
+        : [...this.rows.querySelectorAll('button')];
       if (event.key === 'Escape') {
         event.preventDefault();
         const target = this.style === 'compact' ? this.bar : this.trigger;
@@ -165,10 +239,11 @@
           : Math.max(0, Math.min(items.length - 1, here + (event.key === 'ArrowDown' ? 1 : -1)));
         items[this.cursor].focus();
       } else if (event.key === 'Enter' && event.target === this.input && items.length) {
-        event.preventDefault(); this.select(items[0].dataset.id);
+        event.preventDefault(); items[0].click();
       }
     }
     destroy() {
+      this.setOpen(false);
       this.life.abort(); clearTimeout(this.closeTimer); clearTimeout(this.dockTimer);
       this.dock.remove(); this.panel.remove();
     }

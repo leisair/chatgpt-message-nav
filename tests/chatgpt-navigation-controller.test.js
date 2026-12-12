@@ -381,6 +381,48 @@ run('settling ignores a one-frame layout spike and completes only at the live ta
   assert.ok(writes.every(value => value >= 100));
 });
 
+run('smooth motion corrects a persistent late reflow within 80 ms even at 25 fps', () => {
+  const scheduler = createFrameScheduler();
+  const controller = new NavigationSessionController({
+    requestFrame: callback => scheduler.request(callback), cancelFrame: id => scheduler.cancel(id)
+  });
+  const { session } = controller.start({conversationId:'c',targetId:'u2',targetIndex:1});
+  let top = 0, target = 200;
+  controller.animate(session, {duration:280, settleFrames:3,
+    readStart:()=>top, readTarget:()=>target, write:value=>{ top=value; }});
+  for (let time = 0; time <= 280; time += 40) scheduler.step(time);
+  target = 12000;
+  const before = top;
+  scheduler.step(320);
+  assert.equal(top, before, 'a transient estimate must not snap the viewport');
+  scheduler.step(360);
+  assert.ok(top > before && top < target);
+  scheduler.step(400);
+  assert.equal(top, target);
+  for (const time of [440,480,520]) scheduler.step(time);
+  assert.equal(session.state, 'completed');
+});
+
+run('zero-duration jumps write the full measured distance and verify later layout changes', () => {
+  const scheduler = createFrameScheduler();
+  const controller = new NavigationSessionController({
+    requestFrame: callback => scheduler.request(callback), cancelFrame: id => scheduler.cancel(id)
+  });
+  const { session } = controller.start({conversationId:'c',targetId:'u2',targetIndex:1,instant:true});
+  let top = 0, target = 8000;
+  controller.animate(session, {duration:0,settleFrames:3,
+    readStart:()=>top, readTarget:()=>target, write:value=>{ top=value; }});
+  scheduler.step(0);
+  assert.equal(top, 8000, 'arrival takes one write even when the jump spans many screens');
+  assert.equal(session.state, 'animating', 'stable alignment still needs confirmation');
+  target = 6200;
+  scheduler.step(16);
+  scheduler.step(32);
+  assert.equal(top, 6200, 'a persistent layout change is corrected in one write');
+  for (const time of [48,64,80]) scheduler.step(time);
+  assert.equal(session.state, 'completed');
+});
+
 run('unreachable geometry fails within the settling deadline instead of reporting success', () => {
   const scheduler = createFrameScheduler();
   const controller = new NavigationSessionController({

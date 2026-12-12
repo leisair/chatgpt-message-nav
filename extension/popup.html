@@ -132,19 +132,21 @@ body.global-off .providers .switch { pointer-events: none; }
 }
 [hidden] { display:none !important; }
 button { font:inherit; cursor:pointer; }
-#library-open { display:flex; justify-content:space-between; align-items:center; width:100%; padding:11px 0; color:var(--text); border:0; background:transparent; border-top:1px solid var(--border); text-align:start; font-weight:600; }
-html:has(#library-view:not([hidden])), body:has(#library-view:not([hidden])) .app { width: min(370px, 100vw); }
-html:has(#library-view:not([hidden])) { width:370px; }
+.view-switch { display:flex; gap:3px; padding:3px; margin:12px 14px 0; border-radius:9px; background:var(--surface-hover); }
+.view-switch button { flex:1; border:0; border-radius:6px; padding:6px; font-size:13px; color:var(--text-secondary); background:transparent; }
+.view-switch button[aria-pressed=true] { background:var(--surface); color:var(--text); box-shadow:var(--shadow); font-weight:600; }
+.app :where(button, select, a):focus-visible { outline:2px solid var(--primary); outline-offset:-2px; }
 #library-view { font-size:13px; }
-#library-view h1 { font-size:17px; margin:0; }
 #library-view button { background:transparent; color:var(--text-secondary); border:0; border-radius:5px; padding:5px 7px; }
 #library-view button:hover { background:var(--surface-hover); color:var(--text); }
 .library-tools,.library-footer { padding:12px 14px; }
-#library-search { box-sizing:border-box; width:100%; border:1px solid var(--border); padding:8px 10px; border-radius:7px; background:var(--surface-hover); color:var(--text); }
+#library-search { appearance:none; box-sizing:border-box; width:100%; border:0; padding:8px 10px; border-radius:7px; background:var(--surface-hover); color:var(--text); }
+#library-search:focus { outline:2px solid var(--primary); outline-offset:-2px; }
 #library-filters { display:flex; gap:5px; margin-top:8px; }
 #library-filters button[aria-pressed=true] { color:var(--primary); font-weight:650; background:var(--surface-hover); }
 .library-transfer,.library-footer { display:flex; gap:4px; align-items:center; border-top:1px solid var(--border); color:var(--text-secondary); }
-.library-transfer { padding:6px 8px; font-size:12px; } #library-import { margin-left:auto; }
+.library-transfer { justify-content:space-between; gap:0; padding:6px 8px; font-size:12px; }
+#library-view .library-transfer button { padding:5px 3px; white-space:nowrap; }
 #library-list { max-height:325px; overflow:auto; }
 #library-list article { display:flex; align-items:start; gap:4px; padding:8px; border-top:1px solid var(--border); }
 #library-list .entry { flex:1; min-width:0; display:grid; text-align:start; gap:5px; color:var(--text); overflow-wrap:anywhere; }
@@ -161,38 +163,79 @@ html:has(#library-view:not([hidden])) { width:370px; }
 .axis-choices input { position:absolute; opacity:0; width:1px; height:1px; }
 .axis-choices i { display:block; margin:0 auto 5px; width:18px; height:20px; }
 .mini-nodes { background:radial-gradient(circle,currentColor 2px,transparent 2.5px) center 0 / 6px 7px repeat-y; }
-.mini-ruler { background:repeating-linear-gradient(0deg,currentColor 0 2px,transparent 2px 6px); }
-.axis-choices .mini-compact { width:12px; background:repeating-linear-gradient(0deg,currentColor 0 1px,transparent 1px 3px); clip-path:inset(2px 0); }
+.mini-ruler, .mini-compact { background:repeating-linear-gradient(0deg,currentColor 0 2px,transparent 2px 5px); }
+.mini-ruler { clip-path:polygon(70% 0,100% 0,100% 100%,65% 100%,65% 80%,25% 80%,25% 60%,0 60%,0 38%,45% 38%,45% 20%,70% 20%); }
+.axis-choices .mini-compact { width:13px; clip-path:polygon(30% 0,100% 0,100% 100%,30% 100%,30% 60%,0 60%,0 40%,30% 40%); }
 #reading-options { border: 0; margin: 0 0 10px; padding: 0; }
 #reading-options legend { font-size: 12px; font-weight: 600; color: var(--text-secondary); padding: 0; }
 #reading-options label { font-size: 13px; display: flex; align-items: center; justify-content: space-between; padding: 6px 0; }
 #reading-options select, #reset-axis { font: inherit; font-size: 12px; border-radius: 5px; color: var(--text); background: var(--surface-hover); border: 1px solid var(--border); padding: 3px 5px; }
 #reset-axis { display: block; margin: 0 0 4px auto; }
 #reset-axis:disabled { opacity: .45; }
+#settings-view { max-height: 465px; overflow-y:auto; scrollbar-width:thin; }
+.feature-list > .feature-item { border-top:1px solid var(--border); }
+#layout-expand { background:none; border:0; color:var(--text); padding:4px 0; }
+#layout-expand:disabled { cursor:default; }
+#layout-expand:not(:disabled)::after { content:""; width:6px; height:6px; border:solid var(--text-secondary); border-width:0 1.5px 1.5px 0; transform:rotate(45deg) translateY(-2px); }
+#layout-expand[aria-expanded=true]::after { transform:rotate(225deg) translateY(-2px); }
+#layout-controls { margin:0; padding:0; border:0; min-width:0; font-size:13px; }
+.layout-field { display:grid; grid-template-columns:1fr 46px 18px 24px; align-items:center; gap:3px; margin:0 0 12px; }
+.layout-field input[type=number] { appearance:textfield; min-width:0; text-align:right; padding:4px; background:var(--surface-hover); color:var(--text); border:1px solid var(--border); border-radius:5px; font-size:13px; }
+.layout-field input::-webkit-inner-spin-button { appearance:none; }
+.layout-field span { color:var(--text-secondary); font-size:12px; }
+.layout-field input[type=range] { grid-column:1/-1; appearance:none; margin:2px 0 0; width:100%; height:18px; background:transparent; cursor:pointer; }
+.layout-field input[type=range]::-webkit-slider-runnable-track { height:4px; border-radius:4px; background:linear-gradient(to right, var(--primary) var(--progress), var(--border) var(--progress)); }
+.layout-field input[type=range]::-webkit-slider-thumb { appearance:none; background:var(--primary); width:14px; height:14px; border-radius:50%; margin-top:-5px; }
+.layout-field input:focus-visible { outline:2px solid var(--primary); outline-offset:1px; }
+#layout-controls button { color:var(--text-secondary); background:none; padding:3px; border:0; border-radius:5px; }
+#layout-controls button:enabled:hover { color:var(--primary); background:var(--surface-hover); }
+#layout-controls button:disabled { cursor:default; opacity:.45; }
+.layout-field button { display:grid; place-items:center; font-size:17px; line-height:18px; }
+#layout-reset { display:block; margin-left:auto; }
     </style>
     <script src="popup.js" defer></script>
     <script src="saved-library.js" defer></script>
     <script src="popup-library.js" defer></script>
     <script src="navigation-preferences.js" defer></script>
     <script src="popup-preferences.js" defer></script>
+    <script src="layout-preferences.js" defer></script>
+    <script src="popup-layout.js" defer></script>
   </head>
   <body class="boot">
     <div class="app">
-      <section id="library-view" class="card" aria-label="收藏库" hidden>
-        <header class="header-bar"><h1>收藏库</h1><button id="library-back" class="quiet" type="button">返回设置</button></header>
-        <div class="library-tools"><input id="library-search" type="search" placeholder="搜索收藏或对话标题" aria-label="搜索收藏或对话标题">
-          <div id="library-filters" role="group" aria-label="收藏类型"></div></div>
-        <div class="library-transfer"><button data-export="json">全库 JSON 备份</button><button data-export="md">全库 Markdown</button><button id="library-import">导入 JSON</button><input type="file" id="library-file" accept=".json,application/json" hidden></div>
-        <div id="library-list"></div><footer class="library-footer"><span id="library-size"></span><span id="library-status" role="status"></span></footer>
-      </section>
-      <div class="card" id="settings-view">
+      <div class="card">
         <div class="header-bar">
           <div class="header-title">ChatGPT 对话导航</div>
           <input type="checkbox" id="globalToggle" disabled class="switch" aria-label="启用对话导航" />
         </div>
-
+        <div class="view-switch" role="group" aria-label="面板视图">
+          <button type="button" id="library-back" aria-controls="settings-view" aria-pressed="true">设置</button>
+          <button type="button" id="library-open" aria-controls="library-view" aria-pressed="false">收藏库</button>
+        </div>
+      <section id="library-view" aria-label="收藏库" hidden>
+        <div class="library-tools"><input id="library-search" type="search" placeholder="搜索收藏或对话标题" aria-label="搜索收藏或对话标题">
+          <div id="library-filters" role="group" aria-label="收藏类型"></div></div>
+        <div class="library-transfer">
+          <button data-export="json" title="备份全部收藏为 JSON">备份 JSON</button>
+          <button data-export="md" title="导出全部收藏为 Markdown">导出 Markdown</button>
+          <button id="library-import">导入 JSON</button>
+          <input type="file" id="library-file" accept=".json,application/json" hidden>
+        </div>
+        <div id="library-list"></div><footer class="library-footer"><span id="library-size"></span><span id="library-status" role="status"></span></footer>
+      </section>
+      <div id="settings-view">
         <div class="content">
-          <div class="section-title feature-section-title">功能</div>
+          <fieldset id="nav-options"><legend>导航样式</legend><div class="axis-choices">
+            <label><input type="radio" name="axisStyle" value="nodes"><i class="mini-nodes" aria-hidden="true"></i>节点</label>
+            <label><input type="radio" name="axisStyle" value="ruler"><i class="mini-ruler" aria-hidden="true"></i>普通刻度</label>
+            <label><input type="radio" name="axisStyle" value="compact"><i class="mini-compact" aria-hidden="true"></i>紧凑索引</label>
+          </div></fieldset>
+          <fieldset id="reading-options"><legend>阅读设置</legend>
+            <label><span>显示「跳转前位置」按钮</span><input class="switch" type="checkbox" data-pref="returnReading"></label>
+            <label><span>拖动导航轴</span><input class="switch" type="checkbox" data-pref="axisDraggable"></label>
+            <button type="button" id="reset-axis">恢复默认位置</button>
+            <label><span>跳转方式</span><select data-pref="jumpMotion" aria-label="跳转方式"><option value="smooth">平滑</option><option value="instant">即时</option></select></label>
+          </fieldset>
           <div class="providers feature-list">
             <div class="provider-item feature-item" data-featureid="highlighter">
               <div class="provider-left">
@@ -203,20 +246,17 @@ html:has(#library-view:not([hidden])) { width:370px; }
                 <input type="checkbox" id="feature-highlighter-toggle" disabled class="switch" aria-label="启用 ChatGPT 高亮标注" />
               </div>
             </div>
+            <div class="provider-item feature-item" data-featureid="layout">
+              <button id="layout-expand" type="button" class="provider-left" aria-controls="layout-controls" aria-expanded="false" disabled>
+                <span class="feature-icon" aria-hidden="true"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 2v12M14 2v12M5 5h6M5 8h6M5 11h4"/></svg></span>
+                <span class="provider-name">版面</span>
+              </button>
+              <input type="checkbox" id="layout-toggle" disabled class="switch" aria-label="启用自定义版面" />
+            </div>
+            <fieldset id="layout-controls" aria-label="版面设置" hidden>
+              <button id="layout-reset" type="button">↺ 重置全部</button>
+            </fieldset>
           </div>
-          <fieldset id="nav-options"><legend>导航样式</legend><div class="axis-choices">
-            <label><input type="radio" name="axisStyle" value="nodes"><i class="mini-nodes" aria-hidden="true"></i>节点</label>
-            <label><input type="radio" name="axisStyle" value="ruler"><i class="mini-ruler" aria-hidden="true"></i>普通刻度</label>
-            <label><input type="radio" name="axisStyle" value="compact"><i class="mini-compact" aria-hidden="true"></i>紧凑索引</label>
-          </div></fieldset>
-          <fieldset id="reading-options"><legend>阅读设置</legend>
-            <label><span>固定展开目录</span><input class="switch" type="checkbox" data-pref="pinDirectory"></label>
-            <label><span>返回刚才的位置</span><input class="switch" type="checkbox" data-pref="returnReading"></label>
-            <label><span>拖动导航轴</span><input class="switch" type="checkbox" data-pref="axisDraggable"></label>
-            <button type="button" id="reset-axis">恢复默认位置</button>
-            <label><span>跳转方式</span><select data-pref="jumpMotion" aria-label="跳转方式"><option value="smooth">平滑</option><option value="instant">即时</option></select></label>
-          </fieldset>
-          <button type="button" id="library-open">收藏库 <span aria-hidden="true">↗</span></button>
         </div>
 
         <a href="https://github.com/leisair/chatgpt-message-nav" target="_blank" rel="noopener noreferrer" class="github-link" aria-label="在 GitHub 上查看开源项目">
@@ -234,6 +274,7 @@ html:has(#library-view:not([hidden])) { width:370px; }
             </svg>
           </div>
         </a>
+      </div>
       </div>
     </div>
   </body>

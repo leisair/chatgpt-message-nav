@@ -13,6 +13,7 @@
   let routeGeneration = 0;
   let conversationFetchOrder = 0;
   let acceptedConversationFetchOrder = 0;
+  let upcomingIndex = null;
   const TURN_SELECTOR = '[data-turn-key]';
   const nativeScrollBlocks = new Map();
   let originalScrollIntoView = null;
@@ -53,12 +54,14 @@
     if (nextConversationId !== activeConversationId) {
       routeGeneration += 1;
       activeConversationId = nextConversationId;
-      conversationFetchOrder = 0;
       acceptedConversationFetchOrder = 0;
       for (const request of fullIndexRequests.values()) request.controller.abort();
       fullIndexRequests.clear();
       cachedIndexes.clear();
       releaseNativeScrollBlock();
+      const staged = upcomingIndex;
+      upcomingIndex = null;
+      if (staged) acceptCapturedIndex(staged);
     }
     try { document.dispatchEvent(new CustomEvent('timeline-route-changed')); } catch {}
   }
@@ -126,28 +129,48 @@
     });
   }
 
+  function acceptCapturedIndex({ index, input, init, context }) {
+    if (!isCurrentRoute(context) || context.fetchOrder <= acceptedConversationFetchOrder) return;
+    acceptedConversationFetchOrder = context.fetchOrder;
+    const { conversationId, currentNode, complete } = index;
+    const previous = cachedIndexes.get(conversationId);
+    if (!previous?.complete || previous.currentNode !== currentNode || complete) {
+      cachedIndexes.set(conversationId, index);
+      emitConversationIndex(index);
+    }
+    if (!complete) loadFullConversationIndex(conversationId, input, init, currentNode, context);
+    else {
+      fullIndexRequests.get(conversationId)?.controller.abort();
+      fullIndexRequests.delete(conversationId);
+    }
+  }
+
   function captureConversationResponse(input, response, init, context) {
     const requestId = conversationIdFromUrl(input instanceof Request ? input.url : input);
-    if (!requestId || requestId !== context?.conversationId || !isCurrentRoute(context)
+    if (!requestId || requestId !== context?.conversationId
+      || (!isCurrentRoute(context) && context.generation !== routeGeneration + 1)
       || !Number.isSafeInteger(context.fetchOrder)
       || context.fetchOrder <= acceptedConversationFetchOrder
       || !response?.ok || !ConversationUtils) return;
     response.clone().json().then(payload => {
-      if (!isCurrentRoute(context) || context.fetchOrder <= acceptedConversationFetchOrder) return;
       const turns = ConversationUtils.extractUserTurns(payload);
       if (!turns.length) return;
       const conversationId = ConversationUtils.getConversationId(payload) || requestId;
       if (conversationId !== requestId || conversationId !== context.conversationId) return;
-      acceptedConversationFetchOrder = context.fetchOrder;
       const currentNode = String(payload.current_node || '');
-      const complete = !payload.page_info?.has_previous_page && !payload.page_info?.has_next_page;
-      const previous = cachedIndexes.get(conversationId);
-      const index = { conversationId, turns, complete, currentNode };
-      if (!previous?.complete || previous.currentNode !== currentNode || complete) {
-        cachedIndexes.set(conversationId, index);
-        emitConversationIndex(index);
+      const requestUrl = new URL(input instanceof Request ? input.url : input, location.href);
+      const limitedPage = Array.isArray(payload.messages) && requestUrl.searchParams.has('num_turns');
+      const complete = limitedPage
+        ? payload.page_info?.has_previous_page === false && payload.page_info?.has_next_page === false
+        : !payload.page_info?.has_previous_page && !payload.page_info?.has_next_page;
+      const captured = { index: { conversationId, turns, complete, currentNode }, input, init, context };
+      if (context.generation === routeGeneration + 1) {
+        // The data can finish loading before pushState too. Stage only the
+        // latest destination's index and discard it on any other transition.
+        if (!upcomingIndex || context.fetchOrder > upcomingIndex.context.fetchOrder) upcomingIndex = captured;
+      } else {
+        acceptCapturedIndex(captured);
       }
-      if (!complete) loadFullConversationIndex(conversationId, input, init, currentNode, context);
     }).catch(() => {
       if (isCurrentRoute(context)) emitDiagnostic('conversation-index-failed', { reason: 'response-parse-failed' });
     });
@@ -157,7 +180,13 @@
     const wrappedFetch = function (...args) {
       const context = routeContext();
       const requestId = conversationIdFromUrl(args[0] instanceof Request ? args[0].url : args[0]);
-      if (requestId && requestId === context.conversationId) {
+      if (requestId) {
+        // SPA navigation can start fetching B while the address still says A.
+        // Accept that response only if B is the immediately following route.
+        if (requestId !== context.conversationId) {
+          context.conversationId = requestId;
+          context.generation++;
+        }
         context.fetchOrder = ++conversationFetchOrder;
       }
       const responsePromise = originalFetch.apply(this, args);
@@ -174,6 +203,7 @@
 
   function findModernTurnList() {
     const conversationId = currentConversationId();
+    const searched = new Set();
     for (const element of document.querySelectorAll('[data-turn-key]')) {
       const fiberKey = Object.keys(element).find(key => key.startsWith('__reactFiber'));
       let fiber = fiberKey ? element[fiberKey] : null;
@@ -183,6 +213,9 @@
       // DOM fiber handles can still point at the previous render after a
       // history commit. React's root.current identifies the committed tree.
       if (root?.stateNode?.current) fiber = root.stateNode.current;
+      // Mounted rows commonly share the same committed React root.
+      if (!fiber || searched.has(fiber)) continue;
+      searched.add(fiber);
       const match = ConversationUtils?.findFiberTurnList?.(fiber, conversationId);
       if (match) return match;
     }
@@ -362,12 +395,18 @@
     const modernTurns = ConversationUtils?.extractUserTurnsFromEntries?.(modernList?.entries);
     let index = cachedIndexes.get(conversationId);
     if (modernTurns?.length && !index?.complete) {
-      index = { conversationId, turns: modernTurns, complete: false };
+      const turns = index && ConversationUtils.mergeTurnWindow(index.turns, modernTurns);
+      index = { ...index, conversationId, turns: turns || modernTurns, complete: false };
+      cachedIndexes.set(conversationId, index);
     } else if (modernTurns?.length && index?.complete) {
       // Pending newly sent turns can precede the next server index response.
       const known = new Set(index.turns.map(turn => turn.id));
       const appended = modernTurns.filter(turn => !known.has(turn.id));
-      if (appended.length) index = { ...index, turns: [...index.turns, ...appended] };
+      if (appended.length) {
+        const turns = ConversationUtils.mergeTurnWindow(index.turns, modernTurns) || [...index.turns, ...appended];
+        index = { ...index, turns };
+        cachedIndexes.set(conversationId, index);
+      }
     }
     if (index) emitConversationIndex(index);
   });
@@ -467,6 +506,7 @@
   window.addEventListener('popstate', handleRouteChange);
 
   window.addEventListener('pagehide', () => {
+    upcomingIndex = null;
     releaseModernReveal();
     for (const request of fullIndexRequests.values()) request.controller.abort();
     fullIndexRequests.clear();

@@ -125,7 +125,7 @@ Use a long conversation where only a subset of turns is mounted. Verify:
 
 1. Marker count equals all user turns on the active branch.
 2. First, middle, and last markers activate immediately.
-3. Each target performs one continuous 600 ms page/timeline animation.
+3. In smooth mode, mounted targets glide for about 280 ms. Distant targets move through the loaded history and flow into final alignment. In instant mode, check that a mounted target aligns in one write.
 4. Rapid clicks finish at the last clicked marker.
 5. Wheel, touch, and navigation keys cancel cleanly.
 6. Branch and conversation changes do not retain old markers or requests.
@@ -283,3 +283,25 @@ checkout.
 The timeline waits for the first turn on an empty conversation route, accepts empty and true user-bubble attributes, and expands its observed root if later turns mount in sibling wrappers. After an unsuccessful native reveal, crossing a missing target's position in the message order ends the search. Rolling the wheel over a marker or pressing Escape cancels an active jump.
 
 Grok parity: pending for Escape. The sibling already cancels on wheel input over the timeline. ChatGPT's turn discovery and virtual-list fallback are platform-specific.
+
+### Reading layout
+
+Run `node tests/reading-layout.browser.test.js` with the unpacked extension.
+Check that nested thread columns take the selected percentage once, new and
+existing chats use the separate composer width, and wrapped answers give all three rail styles the
+correct active question. The transcript container
+(`[data-thread-user-message-navigation-content]`) owns the width even when
+an action row below a reply also uses the native width variable. Set different
+widths, resize the pane and reload. Each column should stay centered and
+keep its own percentage. Older `readingLayout` objects without
+`composerWidthPercent` initialize both widths from `widthPercent`.
+For wide tables, check that `[data-markdown-table] > [data-horizontal-scroll]`
+stays inside the reply, scrolls to both end columns, and stops overflowing
+when the table fits. On a live page, check sidebar and Canvas resizing and the
+current assistant markdown selectors. Disable other width overrides when
+isolating a conflict.
+
+Grok synchronization is **not applicable**. The sibling `leisair/grok-message-nav`
+reads its switches directly and has no reading layout settings or
+ChatGPT thread markup. The optional defaults argument leaves navigation
+preferences unchanged. No shared navigation behavior or storage keys changed.

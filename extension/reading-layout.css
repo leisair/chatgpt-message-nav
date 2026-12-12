@@ -1,0 +1,84 @@
+/* The transcript itself owns the width, even when only a sibling action
+   row inside it references the native width variable. Leave that variable
+   in native length units for table cells and other derived dimensions. */
+html.ct-reading-layout {
+  --ct-column-limit: min(100%, max(320px, var(--ct-column)));
+
+  & [data-thread-user-message-navigation-content] {
+    box-sizing: border-box !important;
+    min-width: 0 !important;
+    width: 100% !important;
+    max-width: var(--ct-column-limit) !important;
+    margin-inline: auto !important;
+  }
+
+  /* Composer and per-turn layouts can have several nested width caps.
+     Remove outer caps and apply the percentage only once. */
+  & :is(main, #thread, #thread-bottom-container, [data-request-input-activity-root])
+    :is([class*="--thread-content-max-width"], [class*="max-w-(--thread-body-max-width)"]):not(:where(
+      [data-thread-user-message-navigation-content], [data-markdown-text-style] *, .markdown *
+    )) {
+    max-width: none !important;
+    &:not(:where(#thread-bottom-container, [data-thread-user-message-navigation-content] *)):not(:has(
+      [data-thread-user-message-navigation-content],
+      :is([class*="--thread-content-max-width"], [class*="max-w-(--thread-body-max-width)"]):not(:where([data-markdown-text-style] *, .markdown *))
+    )) {
+      box-sizing: border-box !important;
+      min-width: 0 !important;
+      width: 100% !important;
+      max-width: var(--ct-column-limit) !important;
+      margin-inline: auto !important;
+      /* Both columns use the same native width classes. Identify the
+         composer by its form, including on a new chat without a footer. */
+      &:is(#thread-bottom-container *, [data-chatgpt-composer], [data-thread-find-composer],
+           :has([data-chatgpt-composer], [data-thread-find-composer], #prompt-textarea)) {
+        max-width: min(100%, max(320px, var(--ct-composer-column))) !important;
+      }
+    }
+  }
+  & #thread-bottom-container[class*="--thread-content-max-width"] {
+    max-width: none !important;
+  }
+}
+
+/* Wide tables normally extend into the native thread gutters. With a custom
+   column keep both edges and the site's scroll controls inside the reply. */
+html.ct-reading-layout :is([data-turn-key], [data-message-author-role="assistant"]) [data-markdown-table] {
+  --markdown-table-gutter: 0px !important;
+  --markdown-table-panel-gutter: 0px !important;
+  &, & > [data-horizontal-scroll] {
+    box-sizing: border-box !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    margin-inline: 0 !important;
+    padding-inline: 0 !important;
+  }
+  & > [data-horizontal-scroll] {
+    overflow-x: auto !important;
+    scrollbar-width: auto !important;
+    scrollbar-color: auto !important;
+  }
+}
+
+/* Stop at the answer's markdown boundary. Nested list text inherits the
+   outer item's scale. Do not resize display math or fenced code. */
+@scope (html.ct-reading-layout :is(
+  [data-chatgpt-search-unit-key$=":assistant"], [data-message-author-role="assistant"]
+) :is([data-markdown-text-style], .markdown))
+to (pre, [data-markdown-copy="code-block"], .katex-display) {
+  :is(p, li):not(:scope :is(li, table, p) *):not(:has(.katex-display)) {
+    html.ct-scaled-prose & { font-size: calc(1em * var(--ct-font-scale)) !important; }
+    line-height: var(--ct-line-height) !important;
+  }
+  :is(td, th):not(:scope :is(li, td, th) *) {
+    html.ct-scaled-prose & { font-size: calc(0.875rem * var(--ct-font-scale)) !important; }
+    line-height: var(--ct-line-height) !important;
+  }
+  p:not(:scope :is(li, table, blockquote) *):not(:has(.katex-display)) {
+    margin-block: var(--ct-paragraph-gap) 0 !important;
+  }
+  p:first-child:not(:scope :is(li, table, blockquote) *) {
+    margin-block-start: 0 !important;
+  }
+}

@@ -182,7 +182,7 @@
         toggle.className = 'ct-highlights-toggle ct-highlighter-ui';
         toggle.setAttribute('aria-label', '打开高亮列表');
         toggle.innerHTML = `<span class="ct-highlights-toggle-icon">H</span><span class="ct-highlights-toggle-count">0</span>`;
-        document.body.appendChild(toggle);
+        if (!globalThis.ChatNavDirectory) document.body.appendChild(toggle);
         this.ui.toggle = toggle;
         this.ui.count = toggle.querySelector('.ct-highlights-toggle-count');
       }
@@ -210,7 +210,7 @@
           </div>
           <div class="ct-highlights-list"></div>
         `;
-        document.body.appendChild(panel);
+        if (!globalThis.ChatNavDirectory) document.body.appendChild(panel);
         this.ui.panel = panel;
         this.ui.list = panel.querySelector('.ct-highlights-list');
         this.ui.copy = panel.querySelector('.ct-highlights-copy');
@@ -273,14 +273,12 @@
         this.setPanelOpen(!this.panelOpen);
       });
 
+      this.ui.copy.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.copyAllHighlights();
+      });
       this.ui.panel.addEventListener('click', event => {
-        const copy = event.target.closest('.ct-highlights-copy');
-        if (copy) {
-          event.preventDefault();
-          event.stopPropagation();
-          this.copyAllHighlights();
-          return;
-        }
         const close = event.target.closest('.ct-highlights-panel-close');
         if (close) {
           event.preventDefault();
@@ -304,6 +302,7 @@
         const card = event.target.closest('[data-highlight-id]');
         if (card) {
           event.preventDefault();
+          this.directory?.setOpen(false);
           this.jumpToHighlight(card.dataset.highlightId);
         }
       });
@@ -799,6 +798,7 @@
         : Array.from(turnIds, turnId => String(turnId));
       targetIds.forEach(turnId => this.dirtyTurnIds.add(turnId));
       this.renderList();
+      document.dispatchEvent(new Event("chatnav-highlights-changed"));
       this.updateTimelineDots();
       if (this.hasActiveTextSelection()) {
         this.renderDeferredForSelection = true;
@@ -1200,6 +1200,7 @@
   };
 
   let manager = null;
+  globalThis.ChatNavCurrentHighlighter = () => manager;
   let currentHref = location.href;
   let routeTimer = null;
   let timelineActive = true;
@@ -1227,6 +1228,7 @@
     if (!manager) return;
     try { manager.destroy(); } catch {}
     manager = null;
+    document.dispatchEvent(new Event("chatnav-highlights-changed"));
   }
 
   function handleRouteChange() {

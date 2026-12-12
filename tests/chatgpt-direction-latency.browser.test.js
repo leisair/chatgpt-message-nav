@@ -95,10 +95,15 @@ async function main() {
         assert.equal(run.calls, 0);
         assert.ok(run.error <= 2);
         assert.ok(motion(run) < 120, 'both directions respond promptly');
+        const start = run.samples[0].top;
+        const distance = run.samples.at(-1).top - start;
+        const middle = run.samples.map(({top}) => (top - start) / distance)
+          .filter(progress => progress > 0.1 && progress < 0.9);
+        assert.ok(new Set(middle).size >= 4, 'smooth mode visibly travels through the middle of the jump');
+        assert.ok(run.duration < 600, `four viewports took ${run.duration} ms`);
       }
       assert.ok(down.duration <= up.duration + 250,
         `same-distance downward motion must not accumulate discovery plus another full animation: ${down.duration} vs ${up.duration}`);
-      assert.ok(down.duration < 1000, 'known row geometry must not be traversed at search speed');
       assert.deepEqual(errors, []);
       await page.close();
     }

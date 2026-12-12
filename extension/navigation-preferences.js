@@ -1,26 +1,29 @@
 (() => {
   const defaults = { axisStyle: 'nodes', axisDraggable: false, axisPosition: null,
-    returnReading: false, pinDirectory: false, jumpMotion: 'smooth' };
-  function observe(listener) {
+    returnReading: false, jumpMotion: 'smooth' };
+  function observe(listener, initial = defaults) {
     const store = globalThis.chrome?.storage;
-    if (!store?.local) { listener({ ...defaults }); return () => {}; }
-    let active = true;
-    const current = { ...defaults };
+    if (!store?.local) { listener({ ...initial }); return () => {}; }
+    let active = true, hydrated = false;
+    const current = { ...initial };
     const touched = new Set();
     const change = (changes, area) => {
       if (area !== 'local') return;
       let dirty = false;
-      for (const key of Object.keys(defaults)) {
+      for (const key of Object.keys(initial)) {
         if (!changes[key]) continue;
         touched.add(key); dirty = true;
-        current[key] = changes[key].newValue ?? defaults[key];
+        current[key] = changes[key].newValue ?? initial[key];
       }
-      if (dirty) listener({ ...current });
+      if (dirty && hydrated) listener({ ...current });
     };
     store.onChanged.addListener(change);
-    store.local.get(defaults, values => {
-      if (!active || !values) return;
-      for (const key of Object.keys(defaults)) if (!touched.has(key)) current[key] = values[key];
+    store.local.get(initial, values => {
+      if (!active) return;
+      for (const key of Object.keys(initial)) {
+        if (!touched.has(key)) current[key] = values?.[key] ?? initial[key];
+      }
+      hydrated = true;
       listener({ ...current });
     });
     return () => { active = false; store.onChanged.removeListener(change); };

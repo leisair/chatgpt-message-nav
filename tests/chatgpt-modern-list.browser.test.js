@@ -51,11 +51,18 @@ async function main() {
     assert.equal(await page.locator('.chatgpt-timeline-bar').isVisible(),true,'already-mounted modern-only DOM starts the timeline');
     assert.equal(await page.locator('[data-turn-id]').count(),0,'compatibility must not rewrite ChatGPT attributes');
     await page.evaluate(()=>{
+      const publish = ids => document.dispatchEvent(new CustomEvent('timeline-conversation-index', {
+        detail:{conversationId:'modern-fixture', complete:false, turns:ids.map(id=>({id,summary:id}))}
+      }));
+      publish(['u3','u4','u5']);
+      publish(['u1','u2','u3']);
       window.mountedSamples=[];
       document.querySelector('#scroll-root').addEventListener('scroll',()=>mountedSamples.push(document.querySelector('#scroll-root').scrollTop));
-      ChatGPTTimelineAPI.jumpToTurn('u4');
+      document.querySelector('.timeline-dot[data-target-turn-id="u4"]').click();
+      publish(['u4','u5']);
     });
     await page.waitForFunction(()=>ChatGPTTimelineAPI.getDiagnostics().some(e=>e.state==='completed'&&e.targetId==='u4'));
+    assert.equal(await page.locator('.timeline-dot').count(),5,'the clicked marker and its neighbours survive virtual window recycling');
     assert.ok(await page.evaluate(()=>new Set(mountedSamples.map(Math.round)).size>=5),'mounted targets retain the shared animation');
     // A highlighted marker still covers the interval below its message.
     // Clicking that same dot must return to the message after manual scrolling.
@@ -93,6 +100,7 @@ async function main() {
     await page.evaluate(()=>{
       window.samples=[];
       const scroll=document.querySelector('#scroll-root');
+      scroll.style.setProperty('scroll-behavior','smooth','important');
       scroll.addEventListener('scroll',()=>window.samples.push(scroll.scrollTop));
       window.origin=scroll.scrollTop;
       ChatGPTTimelineAPI.jumpToTurn('u2');
@@ -108,6 +116,14 @@ async function main() {
     assert.equal(jumped.historyReads,2,'a target absent from the native list loads history before virtual reveal');
     assert.equal(jumped.pending,null,'the native key request is released after completion');
     assert.ok(jumped.diagnostics.some(e=>e.strategy==='virtual-list-key'));
+    const scroller = page.locator('#scroll-root');
+    assert.deepEqual(await scroller.evaluate(el => [el.style.scrollBehavior, el.style.getPropertyPriority('scroll-behavior')]),
+      ['smooth','important'], 'navigation releases the page scroll policy and its priority');
+    await page.mouse.move(500, 300);
+    await page.mouse.wheel(0, 240);
+    await page.waitForFunction(top => Math.abs(document.querySelector('#scroll-root').scrollTop - top - 240) < 2, jumped.top,
+      { timeout: 2000 });
+    await scroller.evaluate(el => el.style.removeProperty('scroll-behavior'));
 
     await page.evaluate(()=>{ChatGPTTimelineAPI.jumpToTurn('u1');setTimeout(()=>ChatGPTTimelineAPI.jumpToTurn('u3'),10);});
     await page.waitForFunction(()=>ChatGPTTimelineAPI.getState().activeTurnId==='u3'&&ChatGPTTimelineAPI.getDiagnostics().some(e=>e.state==='completed'&&e.targetId==='u3'));
@@ -136,6 +152,11 @@ async function main() {
       document.querySelector('[data-user-message-bubble]').append(' changed');
     });
     await page.waitForFunction(()=>ChatGPTTimelineAPI.getState().markerCount===6);
+    await page.evaluate(()=>{
+      fixture.entries.pop();
+      document.dispatchEvent(new CustomEvent('timeline-request-conversation-index'));
+    });
+    assert.equal(await page.locator('.timeline-dot').count(),6,'recycling a new turn cannot revert to the older server index');
 
     // New chat must clear the previous complete index before React commits.
     await page.evaluate(()=>history.pushState({},'', '/'));

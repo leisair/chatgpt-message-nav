@@ -58,6 +58,32 @@
     return String(payload?.conversation_id || payload?.id || '').trim();
   }
 
+  // Combine compatible windows using shared message IDs as ordering anchors.
+  // A conflicting suffix (for example after editing a question) is a new branch.
+  function mergeTurnWindow(previous, windowTurns) {
+    const positions = new Map(previous.map((turn, index) => [turn.id, index]));
+    const result = [];
+    let next = 0;
+    let anchored = false;
+    let pending = [];
+    for (const turn of windowTurns) {
+      const index = positions.get(turn.id);
+      if (index === undefined) {
+        pending.push(turn);
+        continue;
+      }
+      if (index < next || (pending.length && index > next && anchored)) return null;
+      result.push(...previous.slice(next, index), ...pending, {
+        id: turn.id, summary: turn.summary || previous[index].summary
+      });
+      pending = [];
+      anchored = true;
+      next = index + 1;
+    }
+    if (!anchored || (pending.length && next < previous.length)) return null;
+    return result.concat(pending, previous.slice(next));
+  }
+
   function extractUserTurnsFromEntries(entries = []) {
     if (!Array.isArray(entries)) return [];
     const seen = new Set();
@@ -151,6 +177,7 @@
     extractMessageText,
     extractUserTurns,
     extractUserTurnsFromEntries,
+    mergeTurnWindow,
     findFiberTurnList,
     findFiberVirtualListApi,
     findFiberConversationSearch,

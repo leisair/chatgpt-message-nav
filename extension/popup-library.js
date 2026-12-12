@@ -50,16 +50,21 @@
     el('library-filters').append(tab);
   }
   el('library-open').addEventListener('click', () => {
+    if (!el('library-view').hidden) return;
     el('settings-view').hidden = true;
     el('library-view').hidden = false;
+    el('library-open').setAttribute('aria-pressed', 'true');
+    el('library-back').setAttribute('aria-pressed', 'false');
     unsubscribe = lib.subscribe(state => { items = [...state.items].sort((a,b) => b.createdAt - a.createdAt); render(); });
     render(); search.focus();
   });
   el('library-back').addEventListener('click', () => {
+    if (el('library-view').hidden) return;
     unsubscribe?.();
     el('library-view').hidden = true;
     el('settings-view').hidden = false;
-    el('library-open').focus();
+    el('library-open').setAttribute('aria-pressed', 'false');
+    el('library-back').setAttribute('aria-pressed', 'true');
   });
   search.addEventListener('input', render);
   for (const action of document.querySelectorAll('[data-export]')) action.addEventListener('click', () => {
