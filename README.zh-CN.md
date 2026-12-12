@@ -1,12 +1,12 @@
 # ChatGPT 对话导航
 
-[English](README.md) · **简体中文** · [安装方法](#安装) · [54 秒演示](https://raw.githubusercontent.com/leisair/chatgpt-message-nav/refs/heads/maintain/main/docs/media/message-navigator.mp4)
+[English](README.md) · **简体中文** · [安装方法](#安装) · [54 秒演示](https://cdn.jsdelivr.net/gh/leisair/chatgpt-message-nav@7e6b19c289c6445600439e0ba010fec0190fc759/docs/media/message-navigator.mp4)
 
 长对话读到一半，想回头查一句话？在目录里搜到之前的问题，点进回答，再一键回到刚才读的段落。支持 Chrome 和 Edge 上的 ChatGPT 网页版。
 
-[![ChatGPT 对话导航宣传片，点击打开 54 秒演示](docs/media/film-poster.png)](https://raw.githubusercontent.com/leisair/chatgpt-message-nav/refs/heads/maintain/main/docs/media/message-navigator.mp4)
+[![ChatGPT 对话导航宣传片，点击打开 54 秒演示](docs/media/film-poster.png)](https://cdn.jsdelivr.net/gh/leisair/chatgpt-message-nav@7e6b19c289c6445600439e0ba010fec0190fc759/docs/media/message-navigator.mp4)
 
-[**▶ 打开宣传片**](https://raw.githubusercontent.com/leisair/chatgpt-message-nav/refs/heads/maintain/main/docs/media/message-navigator.mp4) · MP4 · 54 秒 · 1080p
+[**▶ 播放宣传片**](https://cdn.jsdelivr.net/gh/leisair/chatgpt-message-nav@7e6b19c289c6445600439e0ba010fec0190fc759/docs/media/message-navigator.mp4) · [下载 MP4](https://raw.githubusercontent.com/leisair/chatgpt-message-nav/refs/heads/maintain/main/docs/media/message-navigator.mp4) · 54 秒 · 1080p
 
 跟着一次摄影选址对话，找回关于镜头的提问，标出东侧拱廊的光线变化，再从收藏库回到原句。片中使用英文演示，扩展实际界面为简体中文。
 

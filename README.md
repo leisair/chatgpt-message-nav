@@ -1,14 +1,14 @@
 # Message Navigator for ChatGPT
 
-**English** · [简体中文](README.zh-CN.md) · [Install](#install) · [54-second demo](https://raw.githubusercontent.com/leisair/chatgpt-message-nav/refs/heads/maintain/main/docs/media/message-navigator.mp4)
+**English** · [简体中文](README.zh-CN.md) · [Install](#install) · [54-second demo](https://cdn.jsdelivr.net/gh/leisair/chatgpt-message-nav@7e6b19c289c6445600439e0ba010fec0190fc759/docs/media/message-navigator.mp4)
 
 Search the questions in a long ChatGPT conversation, jump to a highlighted sentence, and return to the paragraph you were reading. Works in Chrome and Edge on the ChatGPT website.
 
 [ChatGPT 对话导航 · 搜索问题、跨对话收藏、独立调整正文和输入框宽度。查看中文安装说明 →](README.zh-CN.md#安装)
 
-[![Message Navigator for ChatGPT — Find your place in a long chat. Open the product film.](docs/media/film-poster.png)](https://raw.githubusercontent.com/leisair/chatgpt-message-nav/refs/heads/maintain/main/docs/media/message-navigator.mp4)
+[![Message Navigator for ChatGPT — Find your place in a long chat. Open the product film.](docs/media/film-poster.png)](https://cdn.jsdelivr.net/gh/leisair/chatgpt-message-nav@7e6b19c289c6445600439e0ba010fec0190fc759/docs/media/message-navigator.mp4)
 
-[**▶ Open the film**](https://raw.githubusercontent.com/leisair/chatgpt-message-nav/refs/heads/maintain/main/docs/media/message-navigator.mp4) · MP4 · 54 seconds · 1080p
+[**▶ Watch the film**](https://cdn.jsdelivr.net/gh/leisair/chatgpt-message-nav@7e6b19c289c6445600439e0ba010fec0190fc759/docs/media/message-navigator.mp4) · [Download MP4](https://raw.githubusercontent.com/leisair/chatgpt-message-nav/refs/heads/maintain/main/docs/media/message-navigator.mp4) · 54 seconds · 1080p
 
 Follow a photography location scout from a question about lenses to a saved note about the light under an arcade. The demo uses English labels. The extension interface is in Simplified Chinese.
 
