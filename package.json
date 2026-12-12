@@ -7,7 +7,8 @@
     "test": "pwsh -NoProfile -File tests/run-all-tests.ps1",
     "test:node": "pwsh -NoProfile -File tests/run-node-tests.ps1",
     "test:browser": "pwsh -NoProfile -File tests/run-browser-tests.ps1",
-    "package": "node scripts/package-extension.mjs"
+    "package": "node scripts/package-extension.mjs",
+    "package:store": "node scripts/package-extension.mjs --store"
   },
   "devDependencies": {
     "playwright": "1.61.1"

@@ -1,0 +1,49 @@
+name: Bug report · 问题反馈
+description: Report a reproducible problem with the ChatGPT extension · 反馈可复现的问题
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is public. Use fictional examples. Remove chat URLs, backups, cookies and tokens.
+        这里公开可见。请用虚构示例，移除真实对话链接、备份、Cookie 和令牌。
+  - type: input
+    id: environment
+    attributes:
+      label: Browser, OS and extension versions · 浏览器、系统与扩展版本
+      placeholder: Edge 145 / Windows 11 / v3.3.11
+    validations:
+      required: true
+  - type: dropdown
+    id: installation
+    attributes:
+      label: Installation method · 安装来源
+      options:
+        - Release ZIP
+        - Source checkout · 源码目录
+        - Store · 扩展商店
+        - Other or unknown · 其他或不确定
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce · 复现步骤
+      description: Use a new test conversation. Include relevant switches and settings. 请用新建的示例对话，列出相关开关和设置。
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual behavior · 预期和实际表现
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context · 补充信息
+      description: For navigation and layout, include chat length, branch changes, rail style, zoom and width values. 导航或版面问题可补充对话轮数、分支切换、导航样式、缩放比例和宽度值。

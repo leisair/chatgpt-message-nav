@@ -38,4 +38,11 @@ jobs:
         run: npm run package
 
       - name: Check ZIP integrity independently
-        run: unzip -t dist/*.zip
+        run: unzip -t dist/chatgpt-message-nav-*.zip
+
+      - name: Verify the localized store build
+        run: |
+          npm run package:store
+          unzip -t dist/message-navigator-store-*.zip
+          unzip -q dist/message-navigator-store-*.zip -d "$RUNNER_TEMP/store-build"
+          node scripts/check-store-build.mjs "$RUNNER_TEMP/store-build"

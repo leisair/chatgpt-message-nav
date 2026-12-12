@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Installation and troubleshooting · 安装与常见问题
+    url: https://github.com/leisair/chatgpt-message-nav#install-and-update
+    about: Check installation and common questions first. 中文说明可从首页切换。
+  - name: Privacy and local data · 隐私与数据清理
+    url: https://github.com/leisair/chatgpt-message-nav/blob/maintain/main/PRIVACY.md
+    about: Review how to remove local records and stop page scripts. 查看如何清除标记和停止页面脚本。

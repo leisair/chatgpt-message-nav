@@ -1,47 +1,54 @@
-# Chrome Web Store 准备记录
+# 商店发布准备 · Message Navigator 3.3.11
 
-核对日期：2026-11-05。此记录区分图标配置完成与完整上架准备，不代表商店审核或真实网站验收通过。
+核对日期为 2026 年 12 月 13 日。此页用于维护者复核。GitHub Release 与商店审核分别进行，准备上传包不代表已通过审核或已上架。
 
-## 已完成的图标配置
+## 构建和复核
 
-采用用户提供的 Carved Spine 绿色连续渐变图标，PNG 原样接入。
+| 用途 | 命令 | ZIP 根目录中的名称 |
+| --- | --- | --- |
+| [GitHub v3.3.11](https://github.com/leisair/chatgpt-message-nav/releases/tag/v3.3.11) | `npm run package` | Message Navigator for ChatGPT |
+| 商店候选包 | `npm run package:store` | Message Navigator · 对话导航，通过 `_locales` 解析 |
 
-| 场景 | 配置或文件 |
+商店命令生成 `dist/message-navigator-store-3.3.11.zip` 和校验报告。清单的默认语言为 `zh_CN`，中英文名称相同，简介分别提供。实际弹窗、目录和设置仍为简体中文。与普通构建相比，只调整名称、简介、工具栏提示、默认语言和主页，并加上两个语言文件。用户标记、存储、功能和访问范围不变。不得把签名密钥、CRX、整套上架材料或仓库源码 ZIP 上传为扩展包。
+
+```sh
+npm ci
+npx playwright install chromium
+npm test
+git diff --check
+npm run package:store
+```
+
+将生成的 ZIP 展开到新的临时目录，运行 `node scripts/check-store-build.mjs <解压目录>`。校验脚本比较清单、语言、全部文件名和运行文件内容。CI 还独立检查两种 ZIP 的完整性。校验报告的 SHA-256 对应本次实际构建，检出时的换行符转换可能影响摘要。
+
+## 展示信息
+
+- [项目主页](https://github.com/leisair/chatgpt-message-nav)、[公开支持](https://github.com/leisair/chatgpt-message-nav/issues)、[隐私政策](https://github.com/leisair/chatgpt-message-nav/blob/maintain/main/PRIVACY.md)必须可在未登录时访问。请勿在公开反馈中收集对话、备份或登录凭据。
+- 分类建议为工作流程与规划或生产力，按各商店的可选项核对。简介和详情须说明实际中文界面、仅支持 ChatGPT 网页以及数据处理范围。不得暗示与 OpenAI 存在官方合作。
+- [图标源文件](../../assets/branding/carved-spine-green/)保留原有外形。Chrome 上传 [128 × 128 PNG](../../extension/icons/icon128.png)，Edge 建议 300 × 300。中英文各准备五张 1280 × 800 功能截图，另备 440 × 280 和 1400 × 560 的无文字宣传图。
+- 使用隔离页面中的虚构聊天演示。界面必须与候选包相符。商店视频字段接受 YouTube 链接，[仓库中的 MP4](../media/README.md)单独保留，没有合适的公开视频链接时留空。
+
+## 数据和权限
+
+| 申报项 | 对应行为 |
 | --- | --- |
-| 扩展页面、管理列表、安装及商店图标 | `extension/manifest.json` → `icons`：16、32、48、128 |
-| 浏览器工具栏及扩展菜单 | `action.default_icon`：16、32、48，供 Chrome 按显示缩放选择 |
-| 弹窗作为独立页面打开时的 favicon | `extension/popup.html`：16、32 PNG |
-| 商店后台的 128×128 图标上传文件 | `extension/icons/icon128.png` |
-| 设计源文件及大尺寸素材 | `assets/branding/carved-spine-green/`，不进入扩展运行目录 |
+| 单一用途 | 帮助用户在 ChatGPT 长对话中查找、标记和重读内容。 |
+| `storage` | 在浏览器资料中保存设置和收藏，用会话存储传递新标签页的待定位条目。 |
+| 网站访问 | 两组内容脚本都只匹配 `https://chatgpt.com/*` 和 `https://chat.openai.com/*`。用于呈现导航、定位、标注和调整版面。 |
+| 历史消息 | [页面桥接](../../extension/fiber-bridge-chatgpt.js)会读取本站对话响应副本，分页时可能在点击前复用当前会话向同一网站请求完整分支。关闭弹窗总开关不等于卸载该脚本。 |
+| 本地记录 | [收藏库](../../extension/saved-library.js)含文字、上下文、标题、链接和标识。原对话的星标与高亮仍使用站点存储。导出文件由用户管理。 |
+| 远程代码 | 运行脚本来自包内。读取 ChatGPT 返回的对话数据，不从服务端下载或执行代码。 |
 
-各 PNG 的画布尺寸与文件名一致，使用 RGBA 透明背景。图形为狭长的不规则轮廓，保留用户提供的留白；不套用针对正方形图标的 96×96 主体模板。官方图像指南允许根据不规则图形的视觉重量调整占比，最终以实际展示检查为准。
+## 送审前仍须确认
 
-配置采用 Manifest V3；现有名称为 `Message Navigator for ChatGPT`，摘要在 132 字符以内。现有权限为 `storage`，内容脚本仅匹配 `chatgpt.com`、`chat.openai.com`。图标接入不增加权限。
+1. 核对两家商店当前的数据分类、同意要求和安全处理规则。不得把本地处理填成不接触用户数据。特别注意网站内容、通信内容、保存的来源、页面交互和已有会话的使用。
+2. **隐私风险**。当前版本没有单独的首次授权流程，站点存储和扩展本地存储中的原文也没有应用层加密。同一浏览器资料中的账号可能看到同一份收藏。根据[用户数据 FAQ 第 9 问](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq)和 [Edge 数据安全政策](https://learn.microsoft.com/en-us/legal/microsoft-edge/extensions/developer-policies)，在确认适用要求和实际保护措施之前，先不要作合规承诺或送审。需要改变存储或授权流程时，单独设计迁移并重新验收。
+3. 在干净的浏览器资料中验收实际站点、升级、跨对话跳转、删除、备份恢复、表格滚动、深浅主题和禁用行为。模拟页面测试不能替代实际网站或商店安装验收。
+4. 由发布者核对身份、邮箱可见范围、地区、分发方式、商家声明和审核员说明，确认商店中没有冲突的版本号。无需为公开支持列出个人邮箱。不要向审核员提供私人账号凭据。
 
-## 本轮校验
+仅修改文档、商店清单和构建检查。Grok 同步结论为 **not applicable**，没有改变通用导航交互或存储逻辑。
 
-- 四个运行用 PNG 均可完整解码，尺寸正确，具有透明通道，且与用户提供的相应文件字节一致；归档源素材也逐一比对一致。
-- 使用隔离的无头 Chrome 检查四个尺寸的图像解码，并检查 100% 显示比例下浅色、深色背景预览；未使用日常登录窗口。
-- `npm test` 完整回归通过。
+## 官方参考
 
-## 完整上架仍需完成
-
-- 在隔离安装验收或用户授权的真实网站验收中检查：固定到工具栏后的图标、扩展管理列表、深浅主题、弹窗、消息跳转、星标及标注。单纯的文件检查不能证明这些体验已验收。
-- 准备至少一张展示当前功能的 1280×800 截图，最多五张。现有 `public/preview.png` 为 2410×1472，不能直接作为符合尺寸的商店截图上传，也不能据此证明当前版本已验收。
-- 商店后台填写详细介绍、语言、分类、支持入口及开发者信息；名称和简介应与实际功能一致，明确这是独立维护的第三方工具。
-- 提供可公开访问且与实际行为一致的隐私政策 URL，完成单一用途、权限理由、远程代码及数据使用披露。
-- 披露应准确区分：开关、阅读偏好和新增收藏的可检索内容使用 `chrome.storage.local`。原对话的星标和文字标注仍使用 ChatGPT 所在网站的 `localStorage`；扩展会读取页面中的对话内容来实现导航和标注。页面桥接代码还会处理本站已有的对话请求及分页请求，不能笼统写成“扩展不读取任何对话数据”或“完全不发生网络请求”。商店数据选项应按最终隐私政策及当前代码核对后填写。
-- 可选宣传图：440×280 小图、1400×560 大图。它们与功能截图用途不同，本次图标接入未把宣传图当作必填项。
-- 用户完成验收后再生成上传 ZIP，核对 `manifest.json` 位于 ZIP 根目录，检查版本号、引用文件和授权说明；排除签名私钥、浏览器资料及设计源素材。当前配置工作不包含上传或提交审核。
-
-## 维护边界
-
-Grok 同步结论：**not applicable**。本次仅接入 ChatGPT 扩展独立品牌资源及图标引用，没有修改通用导航交互或存储逻辑。
-
-## 官方依据
-
-- [Manifest icons](https://developer.chrome.com/docs/extensions/reference/manifest/icons)：PNG 图标尺寸和 SVG 限制。
-- [Action API](https://developer.chrome.com/docs/extensions/reference/api/action)：工具栏 `default_icon` 及显示缩放。
-- [Supplying images](https://developer.chrome.com/docs/webstore/images)：128×128 图标、透明背景、不规则图形留白及宣传图规格。
-- [Complete your listing information](https://developer.chrome.com/docs/webstore/cws-dashboard-listing)：必需的商店图标和截图，以及后台展示信息。
-- [Fill out the privacy fields](https://developer.chrome.com/docs/webstore/cws-dashboard-privacy)：单一用途、最小权限、数据使用和隐私政策。
+- Chrome 的[商品信息](https://developer.chrome.com/docs/webstore/cws-dashboard-listing)、[图像规范](https://developer.chrome.com/docs/webstore/images)、[隐私字段](https://developer.chrome.com/docs/webstore/cws-dashboard-privacy)、[有限使用](https://developer.chrome.com/docs/webstore/program-policies/limited-use)和[发布流程](https://developer.chrome.com/docs/webstore/publish/)。
+- Microsoft Edge 的[开发者注册](https://learn.microsoft.com/en-us/microsoft-edge/extensions/publish/create-dev-account)、[提交步骤与展示素材](https://learn.microsoft.com/en-us/microsoft-edge/extensions/publish/publish-extension)和[开发者政策](https://learn.microsoft.com/en-us/legal/microsoft-edge/extensions/developer-policies)。

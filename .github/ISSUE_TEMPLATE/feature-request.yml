@@ -1,0 +1,27 @@
+name: Feature request · 功能建议
+description: Describe a ChatGPT reading or navigation workflow · 描述阅读或定位时遇到的需求
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is public. Use fictional examples. Remove chat URLs, backups, cookies and tokens.
+        这里公开可见。请用虚构示例，移除真实对话链接、备份、Cookie 和令牌。
+  - type: textarea
+    id: goal
+    attributes:
+      label: What are you trying to do? · 想完成什么操作？
+      description: Where do you get stuck with the current controls? 现在使用时卡在哪一步？
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: What would help? · 希望怎样改进？
+      description: Describe the expected result with a short example. 请用一个简单例子说明期望的效果。
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Current workaround · 现有替代办法

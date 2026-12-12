@@ -9,6 +9,11 @@ import { deflateRawSync } from 'node:zlib';
 // No browser process or external archiver is needed. ZIP timestamps are fixed.
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const args = process.argv.slice(2);
+const store = args[0] === '--store';
+if (store) {
+  args.shift();
+  assert.equal(args.length, 0, 'Store submissions accept an unsigned ZIP only');
+}
 let keyPath;
 let expectedId;
 for (let i = 0; i < args.length; i += 2) {
@@ -45,6 +50,29 @@ function collect(directory, prefix = '') {
 }
 collect(path.join(root, 'extension'));
 for (const required of ['manifest.json', 'LICENSE', 'NOTICE']) assert.ok(files.some(file => file.name === required), `Missing ${required}`);
+// Localize listing metadata only. Both builds use the original Chinese UI.
+let displayName = manifest.name;
+if (store) {
+  displayName = 'Message Navigator · 对话导航';
+  const descriptions = {
+    zh_CN: '为 ChatGPT 网页长对话提供可搜索的目录、星标与高亮收藏。跳回原句，返回阅读位置，分别调整正文和输入框宽度。',
+    en: 'Search long ChatGPT conversations, revisit highlights and adjust reading width. Controls are in Simplified Chinese.'
+  };
+  assert.ok(!manifest.default_locale && !files.some(f => f.name.startsWith('_locales/')), 'Review existing locales before adding store metadata');
+  manifest.default_locale = 'zh_CN';
+  manifest.name = '__MSG_extensionName__';
+  manifest.description = '__MSG_extensionDescription__';
+  manifest.action.default_title = '__MSG_extensionName__';
+  manifest.homepage_url = 'https://github.com/leisair/chatgpt-message-nav';
+  const serialize = obj => Buffer.from(JSON.stringify(obj, null, 2) + '\n');
+  files.find(f => f.name === 'manifest.json').bytes = serialize(manifest);
+  for (const [locale, description] of Object.entries(descriptions)) {
+    assert.ok(displayName.length <= 75 && description.length <= 132);
+    files.push({ name: `_locales/${locale}/messages.json`, bytes: serialize({
+      extensionName: { message: displayName }, extensionDescription: { message: description }
+    }) });
+  }
+}
 const locals = [];
 const central = [];
 let offset = 0;
@@ -126,12 +154,12 @@ if (keyPath) {
 }
 const output = path.join(root, 'dist');
 mkdirSync(output, { recursive: true });
-const base = `${pkg.name}-${manifest.version}`;
+const base = store ? `message-navigator-store-${manifest.version}` : `${pkg.name}-${manifest.version}`;
 const zipName = `${base}.zip`;
 writeFileSync(path.join(output, zipName), zip);
 if (crx) writeFileSync(path.join(output, `${base}.crx`), crx);
 const report = {
-  name: manifest.name, version: manifest.version,
+  name: displayName, version: manifest.version,
   sourceCommit: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8' }).trim(),
   sourceDirty: !!execFileSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8' }).trim(),
   zip: { file: zipName, sha256: sha256(zip).toString('hex') },
